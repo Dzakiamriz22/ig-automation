@@ -1,0 +1,131 @@
+# MARJIN (`@marjin.baca`) — Instagram Auto-Posting & Analytics System
+
+Automated publishing and performance evaluation pipeline for **MARJIN (`@marjin.baca`)** powered by Python, Meta Graph API (`v22.0`), Google Drive API, Google Sheets API, and GitHub Actions.
+
+---
+
+## Arsitektur Sistem
+
+1. **Control Plane & Analytics Hub (Google Sheets)**
+   - Spreadsheet: `MARJIN Content Queue & Calendar` (ID dikonfigurasi lewat environment/secret `SPREADSHEET_ID`)
+   - Tab `ig_marjin_queue` (`A:M`): antrean konten yang dibaca dan diupdate oleh `scripts/ig_autopost.py`.
+   - Tab `ig_marjin_analytics` (`A:Q`): dibuat otomatis oleh `scripts/ig_analytics.py`, berisi performa & klasifikasi evaluasi per `ig_media_id`.
+   - Tab `ig_account_daily` (`A:G`): dibuat otomatis oleh `scripts/ig_analytics.py`, berisi snapshot harian `followers_count`, `follower_delta`, `media_count`, `daily_reach`, dan `daily_views`.
+   - Tab `Config` dan `Book_Research_Backlog` tidak pernah dimodifikasi oleh skrip.
+
+2. **Integritas Grid 3-Kolom (Terang – Espresso Gelap – Terang)**
+   - Feed diproses **secara kronologis** berdasarkan `publish_at`.
+   - Hanya baris dengan `status == "READY"`, `ig_media_id` kosong, dan `publish_at <= waktu sekarang` yang dipublish.
+   - Jika suatu post Feed (`CAROUSEL`, `REELS`, `IMAGE`) berstatus `ERROR` atau gagal di tengah eksekusi, **seluruh post Feed berikutnya otomatis dihentikan** agar posisi Reels espresso di kolom tengah tidak bergeser.
+   - `STORY` tetap diproses normal karena tidak memengaruhi grid Feed.
+
+3. **Staging & Konversi Media**
+   - Semua PNG (Feed, Cover Reels 4:5, Story) diunduh dari Google Drive lalu dikonversi ke **RGB JPEG (`quality=92`)** menggunakan Pillow.
+   - File `.mp4` Reels divalidasi langsung tanpa re-encode.
+   - Aset di-stage sementara ke branch `cdn-temp` untuk mendapatkan URL HTTPS publik (`raw.githubusercontent.com`), lalu **selalu dihapus di blok `finally`**.
+
+---
+
+## Struktur Direktori
+
+```text
+ig-automation/
+├── .github/workflows/
+│   ├── ig_autopost.yml          # Jalan otomatis setiap 30 menit
+│   └── ig_analytics.yml         # Jalan otomatis setiap 6 jam
+├── scripts/
+│   ├── common/
+│   │   ├── config.py            # Konfigurasi, konstanta folder/tab, helper waktu WIB/UTC
+│   │   ├── google_client.py     # Google Sheets v4 & Drive v3 client
+│   │   ├── media_staging.py     # Konversi PNG->JPEG & GitHub cdn-temp stager
+│   │   └── meta_client.py       # Meta Graph API v22.0 client + backoff + polling
+│   ├── ig_autopost.py           # Pipeline auto-publisher + grid guard + --dry-run
+│   ├── ig_analytics.py          # Penarik Insights & evaluator otomatis + --dry-run
+│   └── verify_setup.py          # Diagnostik akses Google, Meta, & GitHub staging
+├── tests/
+│   ├── test_autopost.py
+│   └── test_analytics.py
+├── .env.example
+├── .gitignore
+├── requirements.txt
+└── README.md
+```
+
+---
+
+## Checklist GitHub Repository Secrets
+
+Tambahkan secrets berikut di **Settings → Secrets and variables → Actions → Repository secrets**:
+
+- [ ] `IG_USER_ID` — Instagram Business Account ID untuk `@marjin.baca`.
+- [ ] `META_ACCESS_TOKEN` — System User Access Token permanen dengan scope:
+  - `instagram_basic`
+  - `instagram_content_publish`
+  - `instagram_manage_insights`
+  - `pages_show_list`
+  - `pages_read_engagement`
+- [ ] `GDRIVE_SERVICE_ACCOUNT_JSON` — Credentials JSON Service Account Google Cloud yang memiliki akses **Editor** ke folder Google Drive & Spreadsheet MARJIN (bisa diisi raw JSON atau base64-nya).
+- [ ] `SPREADSHEET_ID` — ID Google Spreadsheet `MARJIN Content Queue & Calendar`.
+
+### Catatan Penting Tentang Repo Privat & `cdn-temp`
+Workflow `ig_autopost.yml` memakai `GITHUB_TOKEN` bawaan GitHub Actions (`permissions: contents: write`) untuk menulis file sementara ke branch `cdn-temp`.
+- **Jika repo GitHub bersifat Public**: URL `https://raw.githubusercontent.com/<owner>/<repo>/cdn-temp/...` dapat diakses langsung oleh server Meta tanpa token.
+- **Jika repo GitHub bersifat Private**: URL raw file memerlukan token sementara dan bisa gagal diambil Meta. Gunakan repository staging publik terpisah dengan mengisi dua secret opsional berikut:
+  - `STAGING_GITHUB_REPOSITORY` (mis. `marjin-org/marjin-cdn-temp`)
+  - `STAGING_GITHUB_TOKEN` (PAT dengan izin `contents: write` ke repo staging tersebut)
+
+---
+
+## Panduan Setup & Tes Lokal
+
+### 1. Buat Virtual Environment & Install Dependensi
+
+**Windows PowerShell:**
+```powershell
+py -3.10 -m venv .venv
+.venv\Scripts\pip.exe install -r requirements.txt
+```
+
+**macOS / Linux:**
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+### 2. Konfigurasi `.env`
+Salin `.env.example` menjadi `.env` dan isi nilainya (untuk `GDRIVE_SERVICE_ACCOUNT_JSON`, kamu bisa mengisi path file `.json` lokal, raw JSON satu baris, atau base64 JSON):
+
+```powershell
+Copy-Item .env.example .env
+```
+
+### 3. Verifikasi Akses Google, Meta & GitHub
+```powershell
+.venv\Scripts\python.exe -m scripts.verify_setup
+```
+
+### 4. Jalankan Dry-Run (Aman Tanpa Publish / Tanpa Mengubah Sheet)
+```powershell
+.venv\Scripts\python.exe -m scripts.ig_autopost --dry-run --verbose
+.venv\Scripts\python.exe -m scripts.ig_autopost --dry-run --ignore-schedule --verbose
+.venv\Scripts\python.exe -m scripts.ig_analytics --dry-run --verbose
+```
+
+### 5. Jalankan Unit Tests
+```powershell
+.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+---
+
+## Kriteria Evaluasi Otomatis (`ig_marjin_analytics`)
+
+| Status `evaluation_note` | Aturan Klasifikasi |
+| :--- | :--- |
+| `LOW_VIEWS_WAITING` | Story `< 24 jam` namun Meta mengembalikan error `#10` (`< 5 views`). |
+| `COLLECTING_DATA` | Umur konten `< 24 jam` atau `reach < 100` (atau kosong). |
+| `TOP_PERFORMER` | `save_rate_pct >= 5%` atau `share_rate_pct >= 2%`. |
+| `SOLID` | `er_by_reach_pct >= 4%`. |
+| `NEEDS_HOOK_IMPROVEMENT` | `reach > 100` dan `er_by_reach_pct < 2%`. |
+| `AVERAGE` | Konten di luar kategori di atas dengan data memadai. |
+| `STORY_EXPIRED` | Story sudah `>= 24 jam` sebelum sempat tercatat snapshot pertama. |

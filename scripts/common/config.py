@@ -1,0 +1,216 @@
+"""Configuration, constants, datetime utilities, and logging setup for MARJIN IG automation."""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+DEFAULT_SPREADSHEET_ID = ""
+DEFAULT_META_API_VERSION = "v22.0"
+DEFAULT_CDN_BRANCH = "cdn-temp"
+
+MEDIA_TYPE_DEFAULT_FOLDER: dict[str, str] = {
+    "CAROUSEL": os.getenv("GDRIVE_CAROUSEL_FOLDER_ID", "").strip(),
+    "REELS": os.getenv("GDRIVE_REELS_FOLDER_ID", "").strip(),
+    "IMAGE": os.getenv("GDRIVE_IMAGE_FOLDER_ID", "").strip(),
+    "STORY": os.getenv("GDRIVE_STORY_FOLDER_ID", "").strip(),
+}
+
+FEED_MEDIA_TYPES: frozenset[str] = frozenset({"CAROUSEL", "REELS", "IMAGE"})
+VALID_MEDIA_TYPES: frozenset[str] = frozenset({"CAROUSEL", "REELS", "IMAGE", "STORY"})
+
+QUEUE_TAB = "ig_marjin_queue"
+ANALYTICS_TAB = "ig_marjin_analytics"
+ACCOUNT_DAILY_TAB = "ig_account_daily"
+CONFIG_TAB = "Config"
+BACKLOG_TAB = "Book_Research_Backlog"
+
+QUEUE_HEADERS: list[str] = [
+    "episode_id",
+    "grid_col",
+    "media_type",
+    "book_title",
+    "drive_folder_id",
+    "files",
+    "cover_file",
+    "caption",
+    "publish_at",
+    "status",
+    "ig_media_id",
+    "error_log",
+    "notes",
+]
+
+ANALYTICS_HEADERS: list[str] = [
+    "ig_media_id",
+    "episode_id",
+    "media_type",
+    "book_title",
+    "published_at",
+    "permalink",
+    "views",
+    "reach",
+    "likes",
+    "comments",
+    "saved",
+    "shares",
+    "save_rate_pct",
+    "share_rate_pct",
+    "er_by_reach_pct",
+    "evaluation_note",
+    "last_synced_at",
+]
+
+ACCOUNT_DAILY_HEADERS: list[str] = [
+    "date_wib",
+    "followers_count",
+    "follower_delta",
+    "media_count",
+    "daily_reach",
+    "daily_views",
+    "last_synced_at",
+]
+
+REQUIRED_META_PERMISSIONS: tuple[str, ...] = (
+    "instagram_basic",
+    "instagram_content_publish",
+    "instagram_manage_insights",
+    "pages_show_list",
+    "pages_read_engagement",
+)
+
+WIB = timezone(timedelta(hours=7), name="WIB")
+
+_COMPACT_TZ_RE = re.compile(r"([+-]\d{2})(\d{2})$")
+
+
+def now_utc() -> datetime:
+    """Return current timezone-aware UTC datetime."""
+    return datetime.now(timezone.utc)
+
+
+def now_wib() -> datetime:
+    """Return current timezone-aware WIB (UTC+7) datetime."""
+    return datetime.now(WIB)
+
+
+def format_wib_iso(dt: datetime) -> str:
+    """Format a datetime as ISO-8601 WIB string (YYYY-MM-DDTHH:MM:SS+07:00)."""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=WIB)
+    return dt.astimezone(WIB).replace(microsecond=0).isoformat()
+
+
+def parse_iso_datetime(value: str) -> datetime:
+    """Parse an ISO-8601 datetime string into a timezone-aware datetime.
+
+    Compatible with Python 3.10: handles trailing 'Z' and compact '+0000'/'-0700'
+    offsets returned by Meta Graph API. Naive timestamps are assumed WIB.
+    """
+    text = (value or "").strip()
+    if not text:
+        raise ValueError("Datetime string is empty.")
+
+    if text.endswith(("Z", "z")):
+        text = f"{text[:-1]}+00:00"
+    else:
+        text = _COMPACT_TZ_RE.sub(r"\1:\2", text)
+
+    parsed = datetime.fromisoformat(text)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=WIB)
+    return parsed
+
+
+def setup_logging(verbose: bool = False) -> None:
+    """Configure root logger with consistent formatting."""
+    level = logging.DEBUG if verbose else logging.INFO
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        datefmt="%Y-%m-%dT%H:%M:%S%z",
+        force=True,
+    )
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Runtime configuration loaded from environment variables."""
+
+    ig_user_id: str
+    meta_access_token: str
+    meta_api_version: str
+    gdrive_service_account_json: str
+    spreadsheet_id: str
+    github_token: str
+    github_repository: str
+    cdn_branch: str
+
+
+def load_settings(
+    require_meta: bool = True,
+    require_google: bool = True,
+    require_staging: bool = False,
+) -> Settings:
+    """Load and validate environment settings from .env and process env."""
+    repo_root = Path(__file__).resolve().parents[2]
+    dotenv_path = repo_root / ".env"
+    if dotenv_path.exists():
+        load_dotenv(dotenv_path=dotenv_path, override=False)
+    else:
+        load_dotenv(override=False)
+
+    ig_user_id = os.getenv("IG_USER_ID", "").strip()
+    meta_access_token = os.getenv("META_ACCESS_TOKEN", "").strip()
+    meta_api_version = os.getenv("META_GRAPH_API_VERSION", DEFAULT_META_API_VERSION).strip() or DEFAULT_META_API_VERSION
+    gdrive_sa = os.getenv("GDRIVE_SERVICE_ACCOUNT_JSON", "").strip()
+    spreadsheet_id = os.getenv("SPREADSHEET_ID", DEFAULT_SPREADSHEET_ID).strip() or DEFAULT_SPREADSHEET_ID
+
+    github_token = (
+        os.getenv("STAGING_GITHUB_TOKEN", "").strip()
+        or os.getenv("GITHUB_TOKEN", "").strip()
+    )
+    github_repository = (
+        os.getenv("STAGING_GITHUB_REPOSITORY", "").strip()
+        or os.getenv("GITHUB_REPOSITORY", "").strip()
+    )
+    cdn_branch = os.getenv("CDN_BRANCH", DEFAULT_CDN_BRANCH).strip() or DEFAULT_CDN_BRANCH
+
+    missing: list[str] = []
+    if require_meta:
+        if not ig_user_id:
+            missing.append("IG_USER_ID")
+        if not meta_access_token:
+            missing.append("META_ACCESS_TOKEN")
+    if require_google:
+        if not gdrive_sa:
+            missing.append("GDRIVE_SERVICE_ACCOUNT_JSON")
+        if not spreadsheet_id:
+            missing.append("SPREADSHEET_ID")
+    if require_staging:
+        if not github_token:
+            missing.append("GITHUB_TOKEN (or STAGING_GITHUB_TOKEN)")
+        if not github_repository:
+            missing.append("GITHUB_REPOSITORY (or STAGING_GITHUB_REPOSITORY)")
+
+    if missing:
+        raise EnvironmentError(
+            "Missing required environment variable(s): " + ", ".join(missing)
+        )
+
+    return Settings(
+        ig_user_id=ig_user_id,
+        meta_access_token=meta_access_token,
+        meta_api_version=meta_api_version,
+        gdrive_service_account_json=gdrive_sa,
+        spreadsheet_id=spreadsheet_id,
+        github_token=github_token,
+        github_repository=github_repository,
+        cdn_branch=cdn_branch,
+    )

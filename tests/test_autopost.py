@@ -1,0 +1,328 @@
+"""Unit tests for `scripts.ig_autopost` and `scripts.common.media_staging`."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import MagicMock
+
+from PIL import Image
+
+from scripts.common.config import WIB, parse_iso_datetime
+from scripts.common.google_client import QueueItem
+from scripts.common.media_staging import StagedAsset, convert_image_to_jpeg
+from scripts.common.meta_client import MetaAPIError
+from scripts.ig_autopost import run_autopost, sort_queue_chronologically
+
+
+def _make_item(
+    row_number: int,
+    episode_id: str,
+    media_type: str,
+    publish_at: str,
+    *,
+    status: str = "READY",
+    ig_media_id: str = "",
+    files: str = "slide1.png",
+    cover_file: str = "",
+    drive_folder_id: str = "folder_123",
+    caption: str = "Test caption",
+) -> QueueItem:
+    return QueueItem(
+        row_number=row_number,
+        episode_id=episode_id,
+        grid_col="Kiri (1)" if media_type != "STORY" else "Story",
+        media_type=media_type,
+        book_title="Atomic Habits",
+        drive_folder_id=drive_folder_id,
+        files=files,
+        cover_file=cover_file,
+        caption=caption,
+        publish_at=publish_at,
+        status=status,
+        ig_media_id=ig_media_id,
+        error_log="",
+        notes="",
+    )
+
+
+def _mock_google_with_png(items: list[QueueItem]) -> MagicMock:
+    google = MagicMock()
+    google.read_queue.return_value = items
+    google.find_drive_file.side_effect = lambda folder_id, name: {
+        "id": f"drive_{name}",
+        "name": name,
+    }
+
+    def _download(file_id: str, dest: Path) -> Path:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if file_id.endswith(".mp4"):
+            dest.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+        else:
+            img = Image.new("RGBA", (100, 125), (28, 25, 23, 200))
+            img.save(dest, format="PNG")
+        return dest
+
+    google.download_drive_file.side_effect = _download
+    return google
+
+
+def _mock_stager() -> MagicMock:
+    stager = MagicMock()
+
+    def _stage(local_path: Path, remote_path: str) -> StagedAsset:
+        return StagedAsset(
+            remote_path=remote_path,
+            raw_url=f"https://raw.githubusercontent.com/org/repo/cdn-temp/{remote_path}",
+            sha="deadbeef",
+        )
+
+    stager.stage_file.side_effect = _stage
+    stager.cleanup_all.return_value = []
+    return stager
+
+
+class TestAutopost(unittest.TestCase):
+    def test_parse_iso_datetime_formats(self) -> None:
+        dt_wib = parse_iso_datetime("2026-12-10T18:00:00+07:00")
+        dt_z = parse_iso_datetime("2026-12-10T11:00:00Z")
+        dt_compact = parse_iso_datetime("2026-12-10T11:00:00+0000")
+        self.assertEqual(dt_wib.astimezone(timezone.utc), dt_z)
+        self.assertEqual(dt_z, dt_compact)
+
+        dt_naive = parse_iso_datetime("2026-12-10T18:00:00")
+        self.assertEqual(dt_naive.tzinfo, WIB)
+
+    def test_chronological_sorting(self) -> None:
+        items = [
+            _make_item(4, "EP01_SINGLE", "IMAGE", "2026-12-10T18:00:00+07:00"),
+            _make_item(2, "EP01_CAROUSEL", "CAROUSEL", "2026-12-08T18:00:00+07:00", files="a.png,b.png"),
+            _make_item(3, "EP01_REELS", "REELS", "2026-12-09T18:00:00+07:00", files="v.mp4", cover_file="c.png"),
+        ]
+        sorted_items, invalid = sort_queue_chronologically(items)
+        self.assertEqual(invalid, [])
+        self.assertEqual(
+            [item.episode_id for item, _ in sorted_items],
+            ["EP01_CAROUSEL", "EP01_REELS", "EP01_SINGLE"],
+        )
+
+    def test_convert_rgba_png_to_rgb_jpeg(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "slide.png"
+            dst = Path(tmp) / "slide.jpg"
+            Image.new("RGBA", (108, 135), (245, 241, 232, 128)).save(src, format="PNG")
+
+            meta = convert_image_to_jpeg(src, dst, quality=92)
+            self.assertTrue(dst.exists())
+            self.assertEqual((meta["width"], meta["height"]), (108, 135))
+            with Image.open(dst) as out:
+                self.assertEqual(out.format, "JPEG")
+                self.assertEqual(out.mode, "RGB")
+
+    def test_eligibility_ignores_non_ready_published_and_future(self) -> None:
+        now = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+        items = [
+            _make_item(2, "EP01_PLANNED", "IMAGE", "2026-12-10T10:00:00+07:00", status="PLANNED"),
+            _make_item(3, "EP01_HAS_ID", "IMAGE", "2026-12-10T11:00:00+07:00", status="READY", ig_media_id="999"),
+            _make_item(4, "EP01_FUTURE", "IMAGE", "2026-12-12T10:00:00+07:00", status="READY"),
+            _make_item(5, "EP01_OK", "IMAGE", "2026-12-11T10:00:00+07:00", status="READY"),
+        ]
+        google = _mock_google_with_png(items)
+        meta = MagicMock()
+        meta.create_image_container.return_value = "c_1"
+        meta.publish_container.return_value = "ig_1"
+        stager = _mock_stager()
+
+        summary = run_autopost(
+            dry_run=False,
+            google_client=google,
+            meta_client=meta,
+            stager=stager,
+            current_utc=now,
+        )
+
+        self.assertEqual(summary.eligible_rows, 1)
+        self.assertEqual(summary.published, 1)
+        google.update_queue_row.assert_called_once_with(
+            row_number=5,
+            status="PUBLISHED",
+            ig_media_id="ig_1",
+            error_log="",
+        )
+        stager.cleanup_all.assert_called_once()
+
+    def test_prior_feed_error_blocks_subsequent_feed_but_allows_story(self) -> None:
+        now = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+        items = [
+            _make_item(2, "EP01_CAROUSEL", "CAROUSEL", "2026-12-08T18:00:00+07:00", status="ERROR", files="s1.png,s2.png"),
+            _make_item(3, "EP01_REELS", "REELS", "2026-12-09T18:00:00+07:00", status="READY", files="r.mp4", cover_file="c.png"),
+            _make_item(4, "EP01_STORY_01", "STORY", "2026-12-09T19:00:00+07:00", status="READY", files="st.png"),
+        ]
+        google = _mock_google_with_png(items)
+        meta = MagicMock()
+        meta.create_story_container.return_value = "c_story"
+        meta.publish_container.return_value = "ig_story_1"
+        stager = _mock_stager()
+
+        summary = run_autopost(
+            dry_run=False,
+            google_client=google,
+            meta_client=meta,
+            stager=stager,
+            current_utc=now,
+        )
+
+        self.assertEqual(summary.grid_blocked, 1)
+        self.assertEqual(summary.published, 1)
+        meta.create_reels_container.assert_not_called()
+        meta.create_story_container.assert_called_once()
+        google.update_queue_row.assert_called_once_with(
+            row_number=4,
+            status="PUBLISHED",
+            ig_media_id="ig_story_1",
+            error_log="",
+        )
+
+    def test_reels_missing_cover_fails_and_blocks_next_feed_in_same_run(self) -> None:
+        now = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+        items = [
+            _make_item(2, "EP01_REELS", "REELS", "2026-12-09T18:00:00+07:00", files="r.mp4", cover_file=""),
+            _make_item(3, "EP01_SINGLE", "IMAGE", "2026-12-10T18:00:00+07:00", files="single.png"),
+            _make_item(4, "EP01_STORY_01", "STORY", "2026-12-10T19:00:00+07:00", files="story.png"),
+        ]
+        google = _mock_google_with_png(items)
+        meta = MagicMock()
+        meta.create_story_container.return_value = "c_story"
+        meta.publish_container.return_value = "ig_story"
+        stager = _mock_stager()
+
+        summary = run_autopost(
+            dry_run=False,
+            google_client=google,
+            meta_client=meta,
+            stager=stager,
+            current_utc=now,
+        )
+
+        self.assertEqual(summary.errors, 1)
+        self.assertEqual(summary.grid_blocked, 1)
+        self.assertEqual(summary.published, 1)
+        meta.create_image_container.assert_not_called()
+
+        # First update was ERROR on row 2, second was PUBLISHED on row 4
+        calls = google.update_queue_row.call_args_list
+        self.assertEqual(calls[0].kwargs["row_number"], 2)
+        self.assertEqual(calls[0].kwargs["status"], "ERROR")
+        self.assertIn("cover_file", calls[0].kwargs["error_log"])
+        self.assertEqual(calls[1].kwargs["row_number"], 4)
+        self.assertEqual(calls[1].kwargs["status"], "PUBLISHED")
+
+    def test_carousel_aborts_if_one_child_fails_and_cleans_up_staging(self) -> None:
+        now = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+        items = [
+            _make_item(
+                2,
+                "EP01_CAROUSEL",
+                "CAROUSEL",
+                "2026-12-08T18:00:00+07:00",
+                files="slide1.png,slide2.png,slide3.png",
+            )
+        ]
+        google = _mock_google_with_png(items)
+        meta = MagicMock()
+        meta.create_image_container.side_effect = ["child_1", MetaAPIError("Slide 2 rejected", code=100)]
+        stager = _mock_stager()
+
+        summary = run_autopost(
+            dry_run=False,
+            google_client=google,
+            meta_client=meta,
+            stager=stager,
+            current_utc=now,
+        )
+
+        self.assertEqual(summary.errors, 1)
+        self.assertEqual(summary.published, 0)
+        meta.create_carousel_container.assert_not_called()
+        meta.publish_container.assert_not_called()
+        stager.cleanup_all.assert_called_once()
+        google.update_queue_row.assert_called_once()
+        self.assertEqual(google.update_queue_row.call_args.kwargs["status"], "ERROR")
+
+    def test_dry_run_makes_zero_external_writes(self) -> None:
+        now = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+        items = [
+            _make_item(
+                2,
+                "EP01_REELS",
+                "REELS",
+                "2026-12-09T18:00:00+07:00",
+                files="reels.mp4",
+                cover_file="cover.png",
+            )
+        ]
+        google = _mock_google_with_png(items)
+        meta = MagicMock()
+        stager = _mock_stager()
+
+        summary = run_autopost(
+            dry_run=True,
+            google_client=google,
+            meta_client=meta,
+            stager=stager,
+            current_utc=now,
+        )
+
+        self.assertEqual(summary.dry_run_validated, 1)
+        self.assertEqual(summary.errors, 0)
+        stager.stage_file.assert_not_called()
+        meta.create_reels_container.assert_not_called()
+        google.update_queue_row.assert_not_called()
+
+    def test_ignore_schedule_requires_dry_run_and_validates_future_ready_rows(self) -> None:
+        now = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+        items = [
+            _make_item(
+                2,
+                "EP01_FUTURE",
+                "IMAGE",
+                "2026-12-16T12:00:00+07:00",
+                status="READY",
+                files="single.png",
+            )
+        ]
+        google = _mock_google_with_png(items)
+        meta = MagicMock()
+        stager = _mock_stager()
+
+        with self.assertRaises(ValueError):
+            run_autopost(
+                dry_run=False,
+                ignore_schedule=True,
+                google_client=google,
+                meta_client=meta,
+                stager=stager,
+                current_utc=now,
+            )
+
+        summary = run_autopost(
+            dry_run=True,
+            ignore_schedule=True,
+            google_client=google,
+            meta_client=meta,
+            stager=stager,
+            current_utc=now,
+        )
+
+        self.assertEqual(summary.eligible_rows, 1)
+        self.assertEqual(summary.dry_run_validated, 1)
+        self.assertEqual(summary.errors, 0)
+        stager.stage_file.assert_not_called()
+        meta.create_image_container.assert_not_called()
+        google.update_queue_row.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

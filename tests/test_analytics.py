@@ -1,0 +1,281 @@
+"""Unit tests for `scripts.ig_analytics`."""
+
+from __future__ import annotations
+
+import unittest
+from datetime import datetime, timezone
+from unittest.mock import MagicMock
+
+from scripts.common.config import ACCOUNT_DAILY_TAB, ANALYTICS_TAB
+from scripts.common.google_client import QueueItem
+from scripts.common.meta_client import MetaAPIError
+from scripts.ig_analytics import (
+    IMAGE_CAROUSEL_METRICS,
+    REELS_METRICS,
+    STORY_METRICS,
+    calculate_rates,
+    classify_evaluation_note,
+    compute_follower_delta,
+    merge_metric_value,
+    run_analytics,
+)
+
+
+def _published_item(
+    row_number: int,
+    episode_id: str,
+    media_type: str,
+    ig_media_id: str,
+    publish_at: str,
+) -> QueueItem:
+    return QueueItem(
+        row_number=row_number,
+        episode_id=episode_id,
+        grid_col="Kiri (1)" if media_type != "STORY" else "Story",
+        media_type=media_type,
+        book_title="Filosofi Teras",
+        drive_folder_id="folder_1",
+        files="a.png",
+        cover_file="",
+        caption="Caption",
+        publish_at=publish_at,
+        status="PUBLISHED",
+        ig_media_id=ig_media_id,
+        error_log="",
+        notes="",
+    )
+
+
+class TestAnalyticsHelpers(unittest.TestCase):
+    def test_metric_lists_never_use_impressions_or_plays(self) -> None:
+        for metric_list in (IMAGE_CAROUSEL_METRICS, REELS_METRICS, STORY_METRICS):
+            self.assertIn("views", metric_list)
+            self.assertNotIn("impressions", metric_list)
+            self.assertNotIn("plays", metric_list)
+
+    def test_calculate_rates_handles_zero_and_none_safely(self) -> None:
+        self.assertEqual(calculate_rates(0, 10, 2, 5, 1), (None, None, None))
+        self.assertEqual(calculate_rates(None, 10, 2, 5, 1), (None, None, None))
+
+        save_rate, share_rate, er = calculate_rates(1000, 40, 5, 60, 25)
+        self.assertEqual(save_rate, 6.0)
+        self.assertEqual(share_rate, 2.5)
+        self.assertEqual(er, 13.0)
+
+    def test_classify_evaluation_note(self) -> None:
+        self.assertEqual(
+            classify_evaluation_note(500, 6.0, 1.0, 8.0, 48.0, low_views_waiting=True),
+            "LOW_VIEWS_WAITING",
+        )
+        self.assertEqual(
+            classify_evaluation_note(500, 6.0, 1.0, 8.0, 12.0),
+            "COLLECTING_DATA",
+        )
+        self.assertEqual(
+            classify_evaluation_note(80, 6.0, 1.0, 8.0, 48.0),
+            "COLLECTING_DATA",
+        )
+        self.assertEqual(
+            classify_evaluation_note(1000, 5.2, 0.5, 6.0, 48.0),
+            "TOP_PERFORMER",
+        )
+        self.assertEqual(
+            classify_evaluation_note(1000, 2.0, 2.1, 4.5, 48.0),
+            "TOP_PERFORMER",
+        )
+        self.assertEqual(
+            classify_evaluation_note(1000, 2.0, 1.0, 4.2, 48.0),
+            "SOLID",
+        )
+        self.assertEqual(
+            classify_evaluation_note(500, 0.5, 0.2, 1.5, 48.0),
+            "NEEDS_HOOK_IMPROVEMENT",
+        )
+        self.assertEqual(
+            classify_evaluation_note(500, 1.5, 0.5, 2.8, 48.0),
+            "AVERAGE",
+        )
+
+    def test_merge_metric_value_never_overwrites_with_zero_on_empty(self) -> None:
+        self.assertEqual(merge_metric_value(None, 240), 240)
+        self.assertEqual(merge_metric_value(None, ""), "")
+        self.assertEqual(merge_metric_value(0, 240), 0)
+        self.assertEqual(merge_metric_value(300, 240), 300)
+
+    def test_compute_follower_delta(self) -> None:
+        existing = {
+            "2026-12-09": {"followers_count": 120},
+            "2026-12-10": {"followers_count": 135},
+        }
+        self.assertEqual(compute_follower_delta(142, existing, "2026-12-11"), 7)
+        self.assertEqual(compute_follower_delta(142, {}, "2026-12-11"), "")
+
+
+class TestAnalyticsPipeline(unittest.TestCase):
+    def test_story_expired_is_preserved_and_low_views_story_handled(self) -> None:
+        now = datetime(2026, 12, 11, 10, 0, tzinfo=timezone.utc)
+        items = [
+            _published_item(2, "EP01_STORY_OLD", "STORY", "st_old", "2026-12-09T10:00:00+07:00"),
+            _published_item(3, "EP01_STORY_NEW", "STORY", "st_new", "2026-12-11T12:00:00+07:00"),
+            _published_item(4, "EP01_CAROUSEL", "CAROUSEL", "car_1", "2026-12-08T18:00:00+07:00"),
+            _published_item(5, "EP01_REELS", "REELS", "reel_1", "2026-12-09T18:00:00+07:00"),
+        ]
+
+        google = MagicMock()
+        google.get_spreadsheet_metadata.return_value = {
+            "tabs": ["ig_marjin_queue", ANALYTICS_TAB, ACCOUNT_DAILY_TAB]
+        }
+        google.read_queue.return_value = items
+        google.read_table_rows.side_effect = [
+            [
+                (
+                    2,
+                    {
+                        "ig_media_id": "st_old",
+                        "episode_id": "EP01_STORY_OLD",
+                        "media_type": "STORY",
+                        "published_at": "2026-12-09T10:00:00+07:00",
+                        "views": 180,
+                        "reach": 150,
+                    },
+                ),
+            ],
+            [
+                (
+                    2,
+                    {
+                        "date_wib": "2026-12-10",
+                        "followers_count": 85,
+                    },
+                )
+            ],
+        ]
+
+        meta = MagicMock()
+        meta.get_account_info.return_value = {
+            "id": "ig_1",
+            "username": "marjin.baca",
+            "followers_count": 90,
+            "media_count": 12,
+        }
+        meta.get_account_daily_insights.return_value = {
+            "daily_reach": None,
+            "daily_views": None,
+            "profile_views": None,
+        }
+
+        def _media_details(media_id: str, *, is_story: bool = False):
+            if media_id == "st_new":
+                return {"permalink": "https://ig.com/s", "timestamp": "2026-12-11T05:00:00+0000"}
+            if media_id == "car_1":
+                return {
+                    "like_count": 50,
+                    "comments_count": 6,
+                    "permalink": "https://ig.com/c",
+                    "timestamp": "2026-12-08T11:00:00+0000",
+                }
+            return {
+                "like_count": 80,
+                "comments_count": 10,
+                "permalink": "https://ig.com/r",
+                "timestamp": "2026-12-09T11:00:00+0000",
+            }
+
+        def _media_insights(media_id: str, metrics: list[str]):
+            if media_id == "st_new":
+                raise MetaAPIError("Not enough viewers", code=10)
+            if media_id == "car_1":
+                return {
+                    "views": 1200,
+                    "reach": 900,
+                    "saved": 54,
+                    "shares": 18,
+                    "total_interactions": 128,
+                }
+            if media_id == "reel_1" and "ig_reels_avg_watch_time" in metrics:
+                raise MetaAPIError("Unsupported metric", code=100)
+            return {
+                "views": 2200,
+                "reach": 1500,
+                "saved": 40,
+                "shares": 35,
+                "total_interactions": 165,
+            }
+
+        meta.get_media_details.side_effect = _media_details
+        meta.get_media_insights.side_effect = _media_insights
+
+        summary = run_analytics(
+            dry_run=False,
+            feed_window_days=30,
+            google_client=google,
+            meta_client=meta,
+            current_utc=now,
+        )
+
+        self.assertEqual(summary.stories_expired_preserved, 1)
+        self.assertEqual(summary.stories_low_views, 1)
+        self.assertEqual(summary.media_synced, 3)
+        self.assertEqual(summary.media_errors, 0)
+        self.assertTrue(summary.account_snapshot_synced)
+
+        # Verify st_old was never queried or overwritten
+        queried_ids = [call.args[0] for call in meta.get_media_details.call_args_list]
+        self.assertNotIn("st_old", queried_ids)
+
+        upserts = google.upsert_table_row.call_args_list
+        by_key = {
+            call.args[3].get("ig_media_id") or call.args[3].get("date_wib"): call.args[3]
+            for call in upserts
+        }
+        self.assertEqual(by_key["st_new"]["evaluation_note"], "LOW_VIEWS_WAITING")
+        self.assertEqual(by_key["car_1"]["evaluation_note"], "TOP_PERFORMER")
+        self.assertEqual(by_key["reel_1"]["evaluation_note"], "TOP_PERFORMER")
+        self.assertEqual(by_key["2026-12-11"]["followers_count"], 90)
+        self.assertEqual(by_key["2026-12-11"]["follower_delta"], 5)
+        self.assertEqual(by_key["2026-12-11"]["daily_reach"], "")
+
+    def test_outside_30_day_window_feed_post_is_skipped(self) -> None:
+        now = datetime(2026, 12, 11, 10, 0, tzinfo=timezone.utc)
+        items = [
+            _published_item(2, "EP00_OLD", "IMAGE", "img_old", "2026-10-01T18:00:00+07:00"),
+        ]
+        google = MagicMock()
+        google.get_spreadsheet_metadata.return_value = {
+            "tabs": ["ig_marjin_queue", ANALYTICS_TAB, ACCOUNT_DAILY_TAB]
+        }
+        google.read_queue.return_value = items
+        google.read_table_rows.side_effect = [
+            [
+                (
+                    2,
+                    {
+                        "ig_media_id": "img_old",
+                        "episode_id": "EP00_OLD",
+                        "published_at": "2026-10-01T18:00:00+07:00",
+                    },
+                )
+            ],
+            [],
+        ]
+        meta = MagicMock()
+        meta.get_account_info.return_value = {"followers_count": 50, "media_count": 5}
+        meta.get_account_daily_insights.return_value = {
+            "daily_reach": None,
+            "daily_views": None,
+        }
+
+        summary = run_analytics(
+            dry_run=False,
+            feed_window_days=30,
+            google_client=google,
+            meta_client=meta,
+            current_utc=now,
+        )
+
+        self.assertEqual(summary.feed_outside_window_skipped, 1)
+        meta.get_media_details.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

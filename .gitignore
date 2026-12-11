@@ -1,0 +1,28 @@
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Secrets & local config
+.env
+.env.*
+!.env.example
+service_account*.json
+*service-account*.json
+credentials*.json
+client_secret*.json
+
+# Temporary files
+tmp/
+*.tmp
+*.log
+.DS_Store
+Thumbs.db
