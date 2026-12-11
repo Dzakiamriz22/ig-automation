@@ -8,7 +8,7 @@ Automated publishing and performance evaluation pipeline for **MARJIN (`@marjin.
 
 1. **Control Plane & Analytics Hub (Google Sheets)**
    - Spreadsheet: `MARJIN Content Queue & Calendar` (ID dikonfigurasi lewat environment/secret `SPREADSHEET_ID`)
-   - Tab `ig_marjin_queue` (`A:M`): antrean konten yang dibaca dan diupdate oleh `scripts/ig_autopost.py`.
+   - Tab `ig_marjin_queue` (`A:M` + kolom otomatis `N:O` untuk `fb_post_id` & `fb_error_log`): antrean konten yang dibaca dan diupdate oleh `scripts/ig_autopost.py`.
    - Tab `ig_marjin_analytics` (`A:Q`): dibuat otomatis oleh `scripts/ig_analytics.py`, berisi performa & klasifikasi evaluasi per `ig_media_id`.
    - Tab `ig_account_daily` (`A:G`): dibuat otomatis oleh `scripts/ig_analytics.py`, berisi snapshot harian `followers_count`, `follower_delta`, `media_count`, `daily_reach`, dan `daily_views`.
    - Tab `Config` dan `Book_Research_Backlog` tidak pernah dimodifikasi oleh skrip.
@@ -23,6 +23,11 @@ Automated publishing and performance evaluation pipeline for **MARJIN (`@marjin.
    - Semua PNG (Feed, Cover Reels 4:5, Story) diunduh dari Google Drive lalu dikonversi ke **RGB JPEG (`quality=92`)** menggunakan Pillow.
    - File `.mp4` Reels divalidasi langsung tanpa re-encode.
    - Aset di-stage sementara ke branch `cdn-temp` untuk mendapatkan URL HTTPS publik (`raw.githubusercontent.com`), lalu **selalu dihapus di blok `finally`**.
+
+4. **Auto-Crosspost ke Facebook Page (`Marjin`)**
+   - Setelah publish ke Instagram sukses dan sebelum file sementara di `cdn-temp` dihapus, `scripts/ig_autopost.py` mengambil **Page Access Token** secara dinamis melalui `/me/accounts` dan melakukan cross-post ke Facebook Page (`IMAGE`, `CAROUSEL` album multi-foto, `REELS` via `/video_reels` dengan fallback `/videos`, dan `STORY` via `/photo_stories`).
+   - Proses Facebook terisolasi penuh: jika cross-post Facebook gagal, status Instagram tetap `PUBLISHED` (tidak mengganggu proteksi grid 3-kolom) dan pesan error hanya dicatat ke kolom `fb_error_log`.
+   - Anti double-post: baris yang sudah memiliki `fb_post_id` otomatis dilewati.
 
 ---
 
@@ -64,8 +69,14 @@ Tambahkan secrets berikut di **Settings → Secrets and variables → Actions �
   - `instagram_manage_insights`
   - `pages_show_list`
   - `pages_read_engagement`
+  - `pages_manage_posts` *(wajib untuk auto-crosspost ke Facebook Page)*
 - [ ] `GDRIVE_SERVICE_ACCOUNT_JSON` — Credentials JSON Service Account Google Cloud yang memiliki akses **Editor** ke folder Google Drive & Spreadsheet MARJIN (bisa diisi raw JSON atau base64-nya).
 - [ ] `SPREADSHEET_ID` — ID Google Spreadsheet `MARJIN Content Queue & Calendar`.
+- [ ] `FB_PAGE_ID` *(opsional)* — ID Facebook Page tujuan cross-post (jika kosong, otomatis memilih Page bernama `Marjin` dari `/me/accounts`).
+
+### Variable Opsional Workflow (`Settings → Secrets and variables → Actions → Variables`)
+- `ENABLE_FB_CROSSPOST` — `true` (default) atau `false` untuk mematikan cross-post Facebook sementara.
+- `FB_CROSSPOST_STORIES` — `true` (default) atau `false` jika Story tidak ingin di-crosspost ke Facebook Page.
 
 ### Catatan Penting Tentang Repo Privat & `cdn-temp`
 Workflow `ig_autopost.yml` memakai `GITHUB_TOKEN` bawaan GitHub Actions (`permissions: contents: write`) untuk menulis file sementara ke branch `cdn-temp`.

@@ -16,6 +16,8 @@ from scripts.common.config import (
     ANALYTICS_TAB,
     BACKLOG_TAB,
     CONFIG_TAB,
+    FB_REQUIRED_PERMISSION,
+    QUEUE_FULL_HEADERS,
     QUEUE_HEADERS,
     QUEUE_TAB,
     REQUIRED_META_PERMISSIONS,
@@ -26,6 +28,7 @@ from scripts.common.config import (
 from scripts.common.google_client import GoogleWorkspaceClient
 from scripts.common.media_staging import GitHubCdnStager
 from scripts.common.meta_client import MetaAPIError, MetaGraphClient
+from scripts.ig_autopost import FacebookPagePublisher
 
 
 def _report(status: str, label: str, detail: str) -> None:
@@ -91,13 +94,21 @@ def run_verification() -> int:
                     )
 
             headers = google_client.read_queue_headers()
-            if headers == QUEUE_HEADERS:
-                _report("PASS", "Queue Header Schema (A1:M1)", "Matches all 13 columns")
+            if headers == QUEUE_FULL_HEADERS:
+                _report("PASS", "Queue Header Schema (A1:O1)", "Matches all 15 columns (incl. FB)")
+            elif headers[: len(QUEUE_HEADERS)] == QUEUE_HEADERS:
+                _report("PASS", "Queue Header Schema (A1:M1)", "Matches core 13 IG columns")
+                if settings.enable_fb_crosspost:
+                    _report(
+                        "WARN",
+                        "Queue FB Columns (N1:O1)",
+                        "fb_post_id / fb_error_log not created yet (added automatically on live autopost)",
+                    )
             else:
                 _report(
                     "FAIL",
-                    "Queue Header Schema (A1:M1)",
-                    f"Mismatch. Found={headers} Expected={QUEUE_HEADERS}",
+                    "Queue Header Schema",
+                    f"Mismatch. Found={headers} Expected={QUEUE_FULL_HEADERS}",
                 )
                 failures += 1
         except Exception as exc:
@@ -172,18 +183,53 @@ def run_verification() -> int:
         if not missing_perms:
             _report(
                 "PASS",
-                "Meta Token Scopes",
-                "All 5 required permissions granted",
+                "Meta Token Scopes (IG)",
+                "All 5 required Instagram permissions granted",
             )
         else:
             _report(
                 "FAIL",
-                "Meta Token Scopes",
+                "Meta Token Scopes (IG)",
                 f"Missing granted scopes: {missing_perms} (found={sorted(granted)})",
             )
             failures += 1
+
+        if settings.enable_fb_crosspost:
+            if FB_REQUIRED_PERMISSION in granted:
+                _report(
+                    "PASS",
+                    "Meta Token Scope (FB)",
+                    f"'{FB_REQUIRED_PERMISSION}' granted",
+                )
+            else:
+                _report(
+                    "FAIL",
+                    "Meta Token Scope (FB)",
+                    f"Missing '{FB_REQUIRED_PERMISSION}' needed for Facebook Page cross-posting",
+                )
+                failures += 1
     except MetaAPIError as exc:
         _report("WARN", "Meta Token Scopes", f"Could not inspect /me/permissions: {exc}")
+
+    # Facebook Page & Page Access Token verification
+    if settings.enable_fb_crosspost:
+        try:
+            fb_pub = FacebookPagePublisher(
+                meta_access_token=settings.meta_access_token,
+                fb_page_id=settings.fb_page_id,
+                api_version=settings.meta_api_version,
+            )
+            page_id, page_name, _ = fb_pub.resolve_page_credentials()
+            _report(
+                "PASS",
+                "Facebook Page Token",
+                f"Resolved Page '{page_name}' (id={page_id}, stories={settings.fb_crosspost_stories})",
+            )
+        except Exception as exc:
+            _report("FAIL", "Facebook Page Token", str(exc))
+            failures += 1
+    else:
+        _report("WARN", "Facebook Cross-Post", "Disabled via ENABLE_FB_CROSSPOST=false")
 
     # Live read-only Insights probe
     try:

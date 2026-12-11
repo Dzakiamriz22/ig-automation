@@ -48,6 +48,9 @@ jobs:
           CDN_BRANCH: cdn-temp
           STAGING_GITHUB_TOKEN: ${{ secrets.STAGING_GITHUB_TOKEN }}
           STAGING_GITHUB_REPOSITORY: ${{ secrets.STAGING_GITHUB_REPOSITORY }}
+          FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+          ENABLE_FB_CROSSPOST: ${{ vars.ENABLE_FB_CROSSPOST || 'true' }}
+          FB_CROSSPOST_STORIES: ${{ vars.FB_CROSSPOST_STORIES || 'true' }}
         run: |
           if [ "${{ inputs.dry_run }}" = "true" ]; then
             python -m scripts.ig_autopost --dry-run --verbose

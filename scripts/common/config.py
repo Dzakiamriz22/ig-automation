@@ -47,6 +47,13 @@ QUEUE_HEADERS: list[str] = [
     "notes",
 ]
 
+QUEUE_FB_HEADERS: list[str] = [
+    "fb_post_id",
+    "fb_error_log",
+]
+
+QUEUE_FULL_HEADERS: list[str] = QUEUE_HEADERS + QUEUE_FB_HEADERS
+
 ANALYTICS_HEADERS: list[str] = [
     "ig_media_id",
     "episode_id",
@@ -84,6 +91,8 @@ REQUIRED_META_PERMISSIONS: tuple[str, ...] = (
     "pages_show_list",
     "pages_read_engagement",
 )
+
+FB_REQUIRED_PERMISSION = "pages_manage_posts"
 
 WIB = timezone(timedelta(hours=7), name="WIB")
 
@@ -139,6 +148,19 @@ def setup_logging(verbose: bool = False) -> None:
     )
 
 
+def _parse_bool_env(name: str, default: bool = True) -> bool:
+    """Parse boolean environment variable supporting true/1/yes/on and false/0/no/off."""
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    normalized = raw.strip().lower()
+    if normalized in {"1", "true", "yes", "y", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "n", "off"}:
+        return False
+    return default
+
+
 @dataclass(frozen=True)
 class Settings:
     """Runtime configuration loaded from environment variables."""
@@ -151,6 +173,9 @@ class Settings:
     github_token: str
     github_repository: str
     cdn_branch: str
+    fb_page_id: str = ""
+    enable_fb_crosspost: bool = True
+    fb_crosspost_stories: bool = True
 
 
 def load_settings(
@@ -181,6 +206,9 @@ def load_settings(
         or os.getenv("GITHUB_REPOSITORY", "").strip()
     )
     cdn_branch = os.getenv("CDN_BRANCH", DEFAULT_CDN_BRANCH).strip() or DEFAULT_CDN_BRANCH
+    fb_page_id = os.getenv("FB_PAGE_ID", "").strip()
+    enable_fb_crosspost = _parse_bool_env("ENABLE_FB_CROSSPOST", default=True)
+    fb_crosspost_stories = _parse_bool_env("FB_CROSSPOST_STORIES", default=True)
 
     missing: list[str] = []
     if require_meta:
@@ -213,4 +241,7 @@ def load_settings(
         github_token=github_token,
         github_repository=github_repository,
         cdn_branch=cdn_branch,
+        fb_page_id=fb_page_id,
+        enable_fb_crosspost=enable_fb_crosspost,
+        fb_crosspost_stories=fb_crosspost_stories,
     )

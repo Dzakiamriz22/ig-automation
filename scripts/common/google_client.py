@@ -17,7 +17,7 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseDownload
 
-from scripts.common.config import QUEUE_HEADERS, QUEUE_TAB
+from scripts.common.config import QUEUE_FB_HEADERS, QUEUE_FULL_HEADERS, QUEUE_TAB
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +82,8 @@ class QueueItem:
     ig_media_id: str
     error_log: str
     notes: str
+    fb_post_id: str = ""
+    fb_error_log: str = ""
 
     @property
     def file_list(self) -> list[str]:
@@ -170,11 +172,11 @@ class GoogleWorkspaceClient:
         return created
 
     def read_queue_headers(self) -> list[str]:
-        """Read header row A1:M1 from `ig_marjin_queue`."""
+        """Read header row A1:O1 from `ig_marjin_queue`."""
         resp = (
             self.sheets.spreadsheets()
             .values()
-            .get(spreadsheetId=self.spreadsheet_id, range=f"'{QUEUE_TAB}'!A1:M1")
+            .get(spreadsheetId=self.spreadsheet_id, range=f"'{QUEUE_TAB}'!A1:O1")
             .execute()
         )
         values = resp.get("values", [])
@@ -182,21 +184,99 @@ class GoogleWorkspaceClient:
             return []
         return [str(cell).strip() for cell in values[0]]
 
+    def ensure_queue_fb_headers(self) -> bool:
+        """Ensure columns N (`fb_post_id`) and O (`fb_error_log`) exist on `ig_marjin_queue`.
+
+        Expands sheet column count if < 15 and writes `N1:O1` if missing.
+        Returns True if headers were written, False if already present.
+        """
+        meta = (
+            self.sheets.spreadsheets()
+            .get(
+                spreadsheetId=self.spreadsheet_id,
+                fields="sheets.properties(sheetId,title,gridProperties.columnCount)",
+            )
+            .execute()
+        )
+        queue_props = None
+        for sheet in meta.get("sheets", []):
+            props = sheet.get("properties", {})
+            if props.get("title") == QUEUE_TAB:
+                queue_props = props
+                break
+
+        if queue_props is not None:
+            col_count = int(queue_props.get("gridProperties", {}).get("columnCount", 0))
+            if col_count < len(QUEUE_FULL_HEADERS):
+                add_cols = len(QUEUE_FULL_HEADERS) - col_count
+                logger.info(
+                    "Expanding '%s' grid by %d column(s) for Facebook crosspost tracking...",
+                    QUEUE_TAB,
+                    add_cols,
+                )
+                (
+                    self.sheets.spreadsheets()
+                    .batchUpdate(
+                        spreadsheetId=self.spreadsheet_id,
+                        body={
+                            "requests": [
+                                {
+                                    "appendDimension": {
+                                        "sheetId": queue_props["sheetId"],
+                                        "dimension": "COLUMNS",
+                                        "length": add_cols,
+                                    }
+                                }
+                            ]
+                        },
+                    )
+                    .execute()
+                )
+
+        resp = (
+            self.sheets.spreadsheets()
+            .values()
+            .get(spreadsheetId=self.spreadsheet_id, range=f"'{QUEUE_TAB}'!N1:O1")
+            .execute()
+        )
+        values = resp.get("values", [])
+        existing_fb_headers = [str(cell).strip() for cell in values[0]] if values else []
+        if existing_fb_headers == QUEUE_FB_HEADERS:
+            return False
+
+        logger.info(
+            "Adding Facebook crosspost columns N:O (%s) to '%s'...",
+            QUEUE_FB_HEADERS,
+            QUEUE_TAB,
+        )
+        (
+            self.sheets.spreadsheets()
+            .values()
+            .update(
+                spreadsheetId=self.spreadsheet_id,
+                range=f"'{QUEUE_TAB}'!N1:O1",
+                valueInputOption="RAW",
+                body={"values": [QUEUE_FB_HEADERS]},
+            )
+            .execute()
+        )
+        return True
+
     def read_queue(self) -> list[QueueItem]:
-        """Read all non-empty rows from `ig_marjin_queue!A2:M`."""
+        """Read all non-empty rows from `ig_marjin_queue!A2:O`."""
         resp = (
             self.sheets.spreadsheets()
             .values()
             .get(
                 spreadsheetId=self.spreadsheet_id,
-                range=f"'{QUEUE_TAB}'!A2:M",
+                range=f"'{QUEUE_TAB}'!A2:O",
                 valueRenderOption="UNFORMATTED_VALUE",
             )
             .execute()
         )
         rows = resp.get("values", [])
         items: list[QueueItem] = []
-        expected_len = len(QUEUE_HEADERS)
+        expected_len = len(QUEUE_FULL_HEADERS)
 
         for idx, raw_row in enumerate(rows, start=2):
             padded = [str(cell).strip() if cell is not None else "" for cell in raw_row]
@@ -220,6 +300,8 @@ class GoogleWorkspaceClient:
                     ig_media_id=padded[10],
                     error_log=padded[11],
                     notes=padded[12],
+                    fb_post_id=padded[13],
+                    fb_error_log=padded[14],
                 )
             )
         return items
@@ -242,6 +324,27 @@ class GoogleWorkspaceClient:
                 range=target_range,
                 valueInputOption="RAW",
                 body={"values": [[status, str(ig_media_id or ""), truncated_error]]},
+            )
+            .execute()
+        )
+
+    def update_queue_fb_row(
+        self,
+        row_number: int,
+        fb_post_id: str,
+        fb_error_log: str,
+    ) -> None:
+        """Update columns N (`fb_post_id`) and O (`fb_error_log`) for a queue row."""
+        truncated_error = (fb_error_log or "")[:2000]
+        target_range = f"'{QUEUE_TAB}'!N{row_number}:O{row_number}"
+        (
+            self.sheets.spreadsheets()
+            .values()
+            .update(
+                spreadsheetId=self.spreadsheet_id,
+                range=target_range,
+                valueInputOption="RAW",
+                body={"values": [[str(fb_post_id or ""), truncated_error]]},
             )
             .execute()
         )

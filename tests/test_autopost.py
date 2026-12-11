@@ -14,7 +14,12 @@ from scripts.common.config import WIB, parse_iso_datetime
 from scripts.common.google_client import QueueItem
 from scripts.common.media_staging import StagedAsset, convert_image_to_jpeg
 from scripts.common.meta_client import MetaAPIError
-from scripts.ig_autopost import run_autopost, sort_queue_chronologically
+from scripts.ig_autopost import (
+    FacebookPagePublisher,
+    _build_dry_run_payload,
+    run_autopost,
+    sort_queue_chronologically,
+)
 
 
 def _make_item(
@@ -29,6 +34,8 @@ def _make_item(
     cover_file: str = "",
     drive_folder_id: str = "folder_123",
     caption: str = "Test caption",
+    fb_post_id: str = "",
+    fb_error_log: str = "",
 ) -> QueueItem:
     return QueueItem(
         row_number=row_number,
@@ -45,6 +52,8 @@ def _make_item(
         ig_media_id=ig_media_id,
         error_log="",
         notes="",
+        fb_post_id=fb_post_id,
+        fb_error_log=fb_error_log,
     )
 
 
@@ -322,6 +331,188 @@ class TestAutopost(unittest.TestCase):
         stager.stage_file.assert_not_called()
         meta.create_image_container.assert_not_called()
         google.update_queue_row.assert_not_called()
+
+
+class TestFacebookCrosspost(unittest.TestCase):
+    def _mock_response(self, status_code: int, payload: dict) -> MagicMock:
+        resp = MagicMock()
+        resp.status_code = status_code
+        resp.ok = 200 <= status_code < 300
+        resp.content = b"{}"
+        resp.json.return_value = payload
+        resp.text = str(payload)
+        return resp
+
+    def test_resolve_page_credentials_explicit_and_auto_marjin(self) -> None:
+        accounts_resp = self._mock_response(
+            200,
+            {
+                "data": [
+                    {"id": "111", "name": "Other Page", "access_token": "tok_other"},
+                    {"id": "222", "name": "Marjin", "access_token": "tok_marjin"},
+                ]
+            },
+        )
+        pub_auto = FacebookPagePublisher("sys_tok")
+        pub_auto.session.request = MagicMock(return_value=accounts_resp)
+        self.assertEqual(pub_auto.resolve_page_credentials(), ("222", "Marjin", "tok_marjin"))
+
+        pub_explicit = FacebookPagePublisher("sys_tok", fb_page_id="111")
+        pub_explicit.session.request = MagicMock(return_value=accounts_resp)
+        self.assertEqual(pub_explicit.resolve_page_credentials(), ("111", "Other Page", "tok_other"))
+
+        pub_missing = FacebookPagePublisher("sys_tok", fb_page_id="999")
+        pub_missing.session.request = MagicMock(return_value=accounts_resp)
+        with self.assertRaises(MetaAPIError):
+            pub_missing.resolve_page_credentials()
+
+    def test_fb_publish_image_carousel_story_and_reels_fallback(self) -> None:
+        pub = FacebookPagePublisher("sys_tok", fb_page_id="222")
+        pub._cached_page = ("222", "Marjin", "page_tok")
+
+        # IMAGE
+        pub.session.request = MagicMock(return_value=self._mock_response(200, {"post_id": "222_1"}))
+        self.assertEqual(pub.publish_image("https://cdn/img.jpg", "Cap"), "222_1")
+
+        # CAROUSEL
+        pub.session.request = MagicMock(
+            side_effect=[
+                self._mock_response(200, {"id": "fbid_1"}),
+                self._mock_response(200, {"id": "fbid_2"}),
+                self._mock_response(200, {"id": "222_album"}),
+            ]
+        )
+        self.assertEqual(
+            pub.publish_carousel(["https://cdn/1.jpg", "https://cdn/2.jpg"], "Album"),
+            "222_album",
+        )
+        feed_call = pub.session.request.call_args_list[-1]
+        self.assertEqual(
+            feed_call.kwargs["json"]["attached_media"],
+            [{"media_fbid": "fbid_1"}, {"media_fbid": "fbid_2"}],
+        )
+
+        # STORY
+        pub.session.request = MagicMock(
+            side_effect=[
+                self._mock_response(200, {"id": "photo_123"}),
+                self._mock_response(200, {"post_id": "story_456"}),
+            ]
+        )
+        self.assertEqual(pub.publish_story("https://cdn/story.jpg"), "story_456")
+
+        # REELS primary 3-phase flow
+        pub.session.request = MagicMock(
+            side_effect=[
+                self._mock_response(200, {"video_id": "vid_1", "upload_url": "https://rupload.facebook.com/up/vid_1"}),
+                self._mock_response(200, {"success": True}),
+                self._mock_response(200, {"post_id": "222_reel"}),
+            ]
+        )
+        self.assertEqual(pub.publish_reels("https://cdn/reel.mp4", "Reels cap"), "222_reel")
+
+        # REELS fallback to /videos when /video_reels fails
+        pub.session.request = MagicMock(
+            side_effect=[
+                self._mock_response(400, {"error": {"message": "Reels endpoint blocked", "code": 100}}),
+                self._mock_response(200, {"id": "222_vid_fallback"}),
+            ]
+        )
+        self.assertEqual(pub.publish_reels("https://cdn/reel.mp4", "Reels cap"), "222_vid_fallback")
+
+    def test_fb_failure_isolated_from_ig_grid_and_cleans_up_staging(self) -> None:
+        now = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+        items = [
+            _make_item(2, "EP01_CAROUSEL", "CAROUSEL", "2026-12-08T18:00:00+07:00", files="s1.png,s2.png"),
+            _make_item(3, "EP01_SINGLE", "IMAGE", "2026-12-10T18:00:00+07:00", files="single.png"),
+        ]
+        google = _mock_google_with_png(items)
+        meta = MagicMock()
+        meta.create_image_container.side_effect = ["c1", "c2", "c3"]
+        meta.create_carousel_container.return_value = "p1"
+        meta.publish_container.side_effect = ["ig_car_1", "ig_img_2"]
+        stager = _mock_stager()
+
+        fb_pub = MagicMock()
+        fb_pub.crosspost.side_effect = [
+            MetaAPIError("FB permissions missing", code=200),
+            "fb_post_2",
+        ]
+
+        summary = run_autopost(
+            dry_run=False,
+            google_client=google,
+            meta_client=meta,
+            stager=stager,
+            fb_publisher=fb_pub,
+            enable_fb_crosspost=True,
+            current_utc=now,
+        )
+
+        # Both IG items published without triggering grid_blocked or IG errors!
+        self.assertEqual(summary.published, 2)
+        self.assertEqual(summary.errors, 0)
+        self.assertEqual(summary.grid_blocked, 0)
+        self.assertEqual(summary.fb_errors, 1)
+        self.assertEqual(summary.fb_published, 1)
+
+        google.ensure_queue_fb_headers.assert_called_once()
+        self.assertEqual(stager.cleanup_all.call_count, 2)
+
+        fb_calls = google.update_queue_fb_row.call_args_list
+        self.assertEqual(fb_calls[0].kwargs["row_number"], 2)
+        self.assertEqual(fb_calls[0].kwargs["fb_post_id"], "")
+        self.assertIn("FB permissions missing", fb_calls[0].kwargs["fb_error_log"])
+        self.assertEqual(fb_calls[1].kwargs["row_number"], 3)
+        self.assertEqual(fb_calls[1].kwargs["fb_post_id"], "fb_post_2")
+        self.assertEqual(fb_calls[1].kwargs["fb_error_log"], "")
+
+    def test_fb_idempotency_and_story_toggle(self) -> None:
+        now = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+        items = [
+            _make_item(2, "EP01_IMG", "IMAGE", "2026-12-09T18:00:00+07:00", fb_post_id="already_fb_1"),
+            _make_item(3, "EP01_STORY", "STORY", "2026-12-10T18:00:00+07:00"),
+        ]
+        google = _mock_google_with_png(items)
+        meta = MagicMock()
+        meta.create_image_container.return_value = "c_img"
+        meta.create_story_container.return_value = "c_st"
+        meta.publish_container.side_effect = ["ig_img", "ig_st"]
+        stager = _mock_stager()
+        fb_pub = MagicMock()
+
+        summary = run_autopost(
+            dry_run=False,
+            google_client=google,
+            meta_client=meta,
+            stager=stager,
+            fb_publisher=fb_pub,
+            enable_fb_crosspost=True,
+            fb_crosspost_stories=False,
+            current_utc=now,
+        )
+
+        self.assertEqual(summary.published, 2)
+        self.assertEqual(summary.fb_skipped, 2)
+        self.assertEqual(summary.fb_published, 0)
+        fb_pub.crosspost.assert_not_called()
+
+    def test_dry_run_includes_facebook_preview(self) -> None:
+        item = _make_item(2, "EP01_SINGLE", "IMAGE", "2026-12-10T18:00:00+07:00", files="single.png")
+        prepared = {
+            "media_type": "IMAGE",
+            "images": [{"remote_name": "01_single.jpg", "width": 1080, "height": 1350, "size_bytes": 1000}],
+        }
+        preview = _build_dry_run_payload(
+            item,
+            prepared,
+            "cdn-temp",
+            "org/repo",
+            enable_fb_crosspost=True,
+            fb_page_id="page_42",
+        )
+        self.assertIn("facebook_crosspost_preview", preview)
+        self.assertEqual(preview["facebook_crosspost_preview"]["endpoint"], "POST /page_42/photos")
 
 
 if __name__ == "__main__":
