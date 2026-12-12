@@ -28,6 +28,8 @@ VALID_MEDIA_TYPES: frozenset[str] = frozenset({"CAROUSEL", "REELS", "IMAGE", "ST
 QUEUE_TAB = "ig_marjin_queue"
 ANALYTICS_TAB = "ig_marjin_analytics"
 ACCOUNT_DAILY_TAB = "ig_account_daily"
+FB_ANALYTICS_TAB = "fb_marjin_analytics"
+WEEKLY_SUMMARY_TAB = "weekly_insights_summary"
 CONFIG_TAB = "Config"
 BACKLOG_TAB = "Book_Research_Backlog"
 
@@ -81,6 +83,39 @@ ACCOUNT_DAILY_HEADERS: list[str] = [
     "media_count",
     "daily_reach",
     "daily_views",
+    "last_synced_at",
+]
+
+FB_ANALYTICS_HEADERS: list[str] = [
+    "fb_post_id",
+    "episode_id",
+    "media_type",
+    "book_title",
+    "published_at",
+    "permalink",
+    "reach",
+    "views",
+    "reactions",
+    "comments",
+    "shares",
+    "er_by_reach_pct",
+    "last_synced_at",
+]
+
+WEEKLY_SUMMARY_HEADERS: list[str] = [
+    "summary_key",
+    "week_wib",
+    "dimension",
+    "label",
+    "post_count",
+    "avg_ig_reach",
+    "avg_ig_views",
+    "avg_save_rate_pct",
+    "avg_share_rate_pct",
+    "avg_er_by_reach_pct",
+    "top_performer_count",
+    "fb_total_reach",
+    "ai_recommendation",
     "last_synced_at",
 ]
 

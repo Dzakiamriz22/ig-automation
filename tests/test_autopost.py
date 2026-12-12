@@ -12,7 +12,7 @@ from PIL import Image
 
 from scripts.common.config import WIB, parse_iso_datetime
 from scripts.common.google_client import QueueItem
-from scripts.common.media_staging import StagedAsset, convert_image_to_jpeg
+from scripts.common.media_staging import GitHubCdnStager, StagedAsset, convert_image_to_jpeg
 from scripts.common.meta_client import MetaAPIError
 from scripts.ig_autopost import (
     FacebookPagePublisher,
@@ -90,6 +90,7 @@ def _mock_stager() -> MagicMock:
 
     stager.stage_file.side_effect = _stage
     stager.cleanup_all.return_value = []
+    stager.cleanup_orphan_files.return_value = (0, [])
     return stager
 
 
@@ -513,6 +514,71 @@ class TestFacebookCrosspost(unittest.TestCase):
         )
         self.assertIn("facebook_crosspost_preview", preview)
         self.assertEqual(preview["facebook_crosspost_preview"]["endpoint"], "POST /page_42/photos")
+
+
+class TestOrphanCleanup(unittest.TestCase):
+    def _mock_resp(self, status_code: int, payload: object) -> MagicMock:
+        resp = MagicMock()
+        resp.status_code = status_code
+        resp.ok = 200 <= status_code < 300
+        resp.json.return_value = payload
+        return resp
+
+    def test_cleanup_orphan_files_only_sweeps_old_staging_blobs(self) -> None:
+        now = datetime(2026, 12, 12, 10, 0, tzinfo=timezone.utc)
+        stager = GitHubCdnStager(token="tok", repository="org/repo", branch="cdn-temp")
+
+        tree_payload = {
+            "tree": [
+                {"path": "README.md", "type": "blob", "sha": "sha_readme"},
+                {"path": "staging/old/slide1.jpg", "type": "blob", "sha": "sha_old"},
+                {"path": "staging/fresh/slide2.jpg", "type": "blob", "sha": "sha_fresh"},
+                {"path": "staging/old", "type": "tree", "sha": "sha_dir"},
+            ]
+        }
+        old_commit = [{"commit": {"committer": {"date": "2026-12-12T06:00:00Z"}}}]
+        fresh_commit = [{"commit": {"committer": {"date": "2026-12-12T09:15:00Z"}}}]
+
+        stager.session.get = MagicMock(
+            side_effect=[
+                self._mock_resp(200, tree_payload),
+                self._mock_resp(200, old_commit),
+                self._mock_resp(200, fresh_commit),
+            ]
+        )
+        stager.cleanup_asset = MagicMock()
+
+        deleted, errors = stager.cleanup_orphan_files(max_age_hours=2.0, current_utc=now)
+        self.assertEqual(deleted, 1)
+        self.assertEqual(errors, [])
+        stager.cleanup_asset.assert_called_once()
+        deleted_asset = stager.cleanup_asset.call_args.args[0]
+        self.assertEqual(deleted_asset.remote_path, "staging/old/slide1.jpg")
+        self.assertEqual(deleted_asset.sha, "sha_old")
+
+    def test_cleanup_orphan_files_returns_zero_when_branch_missing(self) -> None:
+        stager = GitHubCdnStager(token="tok", repository="org/repo", branch="cdn-temp")
+        stager.session.get = MagicMock(return_value=self._mock_resp(404, {}))
+        deleted, errors = stager.cleanup_orphan_files()
+        self.assertEqual((deleted, errors), (0, []))
+
+    def test_run_autopost_runs_orphan_sweep_in_live_mode(self) -> None:
+        now = datetime(2026, 12, 12, 10, 0, tzinfo=timezone.utc)
+        google = MagicMock()
+        google.read_queue.return_value = []
+        meta = MagicMock()
+        stager = _mock_stager()
+        stager.cleanup_orphan_files.return_value = (2, [])
+
+        summary = run_autopost(
+            dry_run=False,
+            google_client=google,
+            meta_client=meta,
+            stager=stager,
+            current_utc=now,
+        )
+        self.assertEqual(summary.orphans_cleaned, 2)
+        stager.cleanup_orphan_files.assert_called_once()
 
 
 if __name__ == "__main__":

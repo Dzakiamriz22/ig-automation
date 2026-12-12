@@ -43,6 +43,8 @@ jobs:
           META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
           GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON }}
           SPREADSHEET_ID: ${{ secrets.SPREADSHEET_ID }}
+          FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+          ENABLE_FB_CROSSPOST: ${{ vars.ENABLE_FB_CROSSPOST || 'true' }}
         run: |
           if [ "${{ inputs.dry_run }}" = "true" ]; then
             python -m scripts.ig_analytics --dry-run --verbose

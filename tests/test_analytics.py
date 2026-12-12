@@ -6,13 +6,20 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
-from scripts.common.config import ACCOUNT_DAILY_TAB, ANALYTICS_TAB
+from scripts.common.config import (
+    ACCOUNT_DAILY_TAB,
+    ANALYTICS_TAB,
+    FB_ANALYTICS_TAB,
+    WEEKLY_SUMMARY_TAB,
+)
 from scripts.common.google_client import QueueItem
 from scripts.common.meta_client import MetaAPIError
 from scripts.ig_analytics import (
     IMAGE_CAROUSEL_METRICS,
     REELS_METRICS,
     STORY_METRICS,
+    FacebookAnalyticsClient,
+    build_weekly_summary_rows,
     calculate_rates,
     classify_evaluation_note,
     compute_follower_delta,
@@ -27,6 +34,8 @@ def _published_item(
     media_type: str,
     ig_media_id: str,
     publish_at: str,
+    *,
+    fb_post_id: str = "",
 ) -> QueueItem:
     return QueueItem(
         row_number=row_number,
@@ -43,6 +52,8 @@ def _published_item(
         ig_media_id=ig_media_id,
         error_log="",
         notes="",
+        fb_post_id=fb_post_id,
+        fb_error_log="",
     )
 
 
@@ -275,6 +286,170 @@ class TestAnalyticsPipeline(unittest.TestCase):
 
         self.assertEqual(summary.feed_outside_window_skipped, 1)
         meta.get_media_details.assert_not_called()
+
+    def test_facebook_analytics_client_details_and_insights(self) -> None:
+        fb_client = FacebookAnalyticsClient("sys_tok", fb_page_id="156")
+        fb_client._cached_page = ("156", "Marjin", "page_tok")
+
+        def _resp(code: int, payload: dict) -> MagicMock:
+            r = MagicMock()
+            r.status_code = code
+            r.ok = 200 <= code < 300
+            r.content = b"{}"
+            r.json.return_value = payload
+            r.text = str(payload)
+            return r
+
+        fb_client.session.request = MagicMock(
+            return_value=_resp(
+                200,
+                {
+                    "permalink_url": "https://fb.com/post/1",
+                    "created_time": "2026-12-12T05:00:00+0000",
+                    "shares": {"count": 4},
+                    "reactions": {"summary": {"total_count": 19}},
+                    "comments": {"summary": {"total_count": 3}},
+                },
+            )
+        )
+        details = fb_client.get_post_details("156_1")
+        self.assertEqual(details["reactions"], 19)
+        self.assertEqual(details["comments"], 3)
+        self.assertEqual(details["shares"], 4)
+
+        fb_client.session.request = MagicMock(
+            side_effect=[
+                _resp(200, {"data": [{"name": "post_impressions_unique", "values": [{"value": 340}]}]}),
+                _resp(400, {"error": {"message": "Unsupported", "code": 100}}),
+                _resp(200, {"data": [{"name": "post_video_views", "values": [{"value": 520}]}]}),
+            ]
+        )
+        insights = fb_client.get_post_insights("156_1", media_type="REELS")
+        self.assertEqual(insights, {"reach": 340, "views": 520})
+
+    def test_build_weekly_summary_rows_and_end_to_end_fb_sync(self) -> None:
+        ig_rows = [
+            {
+                "episode_id": "EP01_CAROUSEL",
+                "media_type": "CAROUSEL",
+                "book_title": "The Psychology of Money",
+                "published_at": "2026-12-12T12:00:00+07:00",
+                "reach": 500,
+                "views": 700,
+                "save_rate_pct": 6.0,
+                "share_rate_pct": 2.4,
+                "er_by_reach_pct": 10.0,
+                "evaluation_note": "TOP_PERFORMER",
+            },
+            {
+                "episode_id": "EP01_REELS",
+                "media_type": "REELS",
+                "book_title": "The Psychology of Money",
+                "published_at": "2026-12-14T18:30:00+07:00",
+                "reach": 300,
+                "views": 900,
+                "save_rate_pct": 2.0,
+                "share_rate_pct": 1.0,
+                "er_by_reach_pct": 4.5,
+                "evaluation_note": "SOLID",
+            },
+        ]
+        fb_rows = [
+            {"episode_id": "EP01_CAROUSEL", "reach": 120},
+            {"episode_id": "EP01_REELS", "reach": 280},
+        ]
+        summary_rows = build_weekly_summary_rows(ig_rows, fb_rows, "2026-12-15T00:00:00+07:00")
+        by_key = {row["summary_key"]: row for row in summary_rows}
+
+        # 2026-12-12 is 2026-W50, 2026-12-14 is 2026-W51
+        self.assertEqual(by_key["2026-W50|OVERALL|ALL"]["post_count"], 1)
+        self.assertEqual(by_key["2026-W50|OVERALL|ALL"]["fb_total_reach"], 120.0)
+        self.assertEqual(by_key["2026-W50|OVERALL|ALL"]["ai_recommendation"], "DOUBLE_DOWN_SAVE_HOOK")
+        self.assertEqual(by_key["2026-W51|FORMAT|REELS"]["avg_ig_views"], 900.0)
+        self.assertEqual(by_key["2026-W51|BOOK|The Psychology of Money"]["fb_total_reach"], 280.0)
+
+    def test_run_analytics_syncs_fb_and_weekly_summary_with_error_isolation(self) -> None:
+        now = datetime(2026, 12, 13, 10, 0, tzinfo=timezone.utc)
+        items = [
+            _published_item(
+                2,
+                "EP01_CAROUSEL",
+                "CAROUSEL",
+                "ig_car_1",
+                "2026-12-12T12:00:00+07:00",
+                fb_post_id="fb_car_1",
+            ),
+            _published_item(
+                3,
+                "EP01_SINGLE",
+                "IMAGE",
+                "ig_img_1",
+                "2026-12-12T15:00:00+07:00",
+                fb_post_id="fb_img_broken",
+            ),
+        ]
+        google = MagicMock()
+        google.get_spreadsheet_metadata.return_value = {
+            "tabs": [
+                "ig_marjin_queue",
+                ANALYTICS_TAB,
+                ACCOUNT_DAILY_TAB,
+                FB_ANALYTICS_TAB,
+                WEEKLY_SUMMARY_TAB,
+            ]
+        }
+        google.read_queue.return_value = items
+        google.read_table_rows.side_effect = [
+            [],  # ig_marjin_analytics
+            [],  # fb_marjin_analytics
+            [],  # ig_account_daily
+            [],  # weekly_insights_summary
+        ]
+
+        meta = MagicMock()
+        meta.get_account_info.return_value = {"followers_count": 430, "media_count": 2}
+        meta.get_account_daily_insights.return_value = {"daily_reach": 400, "daily_views": 650}
+        meta.get_media_details.return_value = {
+            "like_count": 30,
+            "comments_count": 4,
+            "permalink": "https://ig.com/p/1",
+            "timestamp": "2026-12-12T05:00:00+0000",
+        }
+        meta.get_media_insights.return_value = {
+            "views": 600,
+            "reach": 400,
+            "saved": 25,
+            "shares": 10,
+            "total_interactions": 69,
+        }
+
+        fb_client = MagicMock()
+        fb_client.get_post_details.side_effect = [
+            {
+                "permalink": "https://fb.com/1",
+                "created_time": "2026-12-12T05:05:00+0000",
+                "reactions": 12,
+                "comments": 2,
+                "shares": 3,
+            },
+            MetaAPIError("FB post unavailable", code=100),
+        ]
+        fb_client.get_post_insights.return_value = {"reach": 200, "views": 250}
+
+        summary = run_analytics(
+            dry_run=False,
+            google_client=google,
+            meta_client=meta,
+            fb_analytics_client=fb_client,
+            enable_fb_analytics=True,
+            current_utc=now,
+        )
+
+        self.assertEqual(summary.media_synced, 2)
+        self.assertEqual(summary.media_errors, 0)
+        self.assertEqual(summary.fb_media_synced, 1)
+        self.assertEqual(summary.fb_errors, 1)
+        self.assertGreaterEqual(summary.weekly_rows_synced, 3)
 
 
 if __name__ == "__main__":

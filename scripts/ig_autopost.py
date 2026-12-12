@@ -706,12 +706,14 @@ class RunSummary:
     fb_published: int = 0
     fb_skipped: int = 0
     fb_errors: int = 0
+    orphans_cleaned: int = 0
 
 
 def run_autopost(
     *,
     dry_run: bool = False,
     ignore_schedule: bool = False,
+    orphan_max_age_hours: float = 2.0,
     google_client: GoogleWorkspaceClient | None = None,
     meta_client: MetaGraphClient | None = None,
     stager: GitHubCdnStager | None = None,
@@ -779,7 +781,27 @@ def run_autopost(
     if not dry_run and fb_enabled:
         google_client.ensure_queue_fb_headers()
 
+    now = current_utc or now_utc()
     summary = RunSummary()
+
+    if not dry_run and stager is not None:
+        try:
+            orphan_res = stager.cleanup_orphan_files(
+                max_age_hours=orphan_max_age_hours,
+                current_utc=now,
+            )
+            if isinstance(orphan_res, tuple) and len(orphan_res) == 2:
+                cleaned_count, orphan_errors = orphan_res
+                if isinstance(cleaned_count, int):
+                    summary.orphans_cleaned = cleaned_count
+                if orphan_errors:
+                    logger.warning(
+                        "Orphan sweep completed with %d warning(s).",
+                        len(orphan_errors),
+                    )
+        except Exception as exc:
+            logger.warning("Orphan sweep on cdn-temp skipped due to error: %s", exc)
+
     all_items = google_client.read_queue()
     summary.total_rows = len(all_items)
 
@@ -792,7 +814,6 @@ def run_autopost(
             bad.publish_at,
         )
 
-    now = current_utc or now_utc()
     feed_blocked = False
     blocking_reason = ""
     run_id = uuid.uuid4().hex[:8]
@@ -1011,7 +1032,8 @@ def run_autopost(
 
     logger.info(
         "Autopost finished | total=%d eligible=%d published=%d dry_run_ok=%d "
-        "grid_blocked=%d errors=%d | fb_published=%d fb_skipped=%d fb_errors=%d",
+        "grid_blocked=%d errors=%d | fb_published=%d fb_skipped=%d fb_errors=%d "
+        "| orphans_cleaned=%d",
         summary.total_rows,
         summary.eligible_rows,
         summary.published,
@@ -1021,6 +1043,7 @@ def run_autopost(
         summary.fb_published,
         summary.fb_skipped,
         summary.fb_errors,
+        summary.orphans_cleaned,
     )
     return summary
 
@@ -1041,6 +1064,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Validate future READY items too (only permitted together with --dry-run).",
     )
     parser.add_argument(
+        "--orphan-max-age-hours",
+        type=float,
+        default=2.0,
+        help="Delete orphan files in cdn-temp/staging/ older than N hours (default: 2.0).",
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="Enable debug logging.",
@@ -1056,7 +1085,11 @@ def main(argv: list[str] | None = None) -> int:
         logger.error("--ignore-schedule can only be used together with --dry-run.")
         return 2
     try:
-        summary = run_autopost(dry_run=args.dry_run, ignore_schedule=args.ignore_schedule)
+        summary = run_autopost(
+            dry_run=args.dry_run,
+            ignore_schedule=args.ignore_schedule,
+            orphan_max_age_hours=args.orphan_max_age_hours,
+        )
     except Exception as exc:
         logger.exception("Fatal error in ig_autopost: %s", exc)
         return 1

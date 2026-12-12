@@ -16,11 +16,13 @@ from scripts.common.config import (
     ANALYTICS_TAB,
     BACKLOG_TAB,
     CONFIG_TAB,
+    FB_ANALYTICS_TAB,
     FB_REQUIRED_PERMISSION,
     QUEUE_FULL_HEADERS,
     QUEUE_HEADERS,
     QUEUE_TAB,
     REQUIRED_META_PERMISSIONS,
+    WEEKLY_SUMMARY_TAB,
     load_settings,
     now_utc,
     setup_logging,
@@ -83,7 +85,12 @@ def run_verification() -> int:
                     _report("FAIL", f"Tab '{required_tab}'", "Missing from spreadsheet")
                     failures += 1
 
-            for auto_tab in (ANALYTICS_TAB, ACCOUNT_DAILY_TAB):
+            for auto_tab in (
+                ANALYTICS_TAB,
+                ACCOUNT_DAILY_TAB,
+                FB_ANALYTICS_TAB,
+                WEEKLY_SUMMARY_TAB,
+            ):
                 if auto_tab in tabs:
                     _report("PASS", f"Tab '{auto_tab}'", "Already exists")
                 else:

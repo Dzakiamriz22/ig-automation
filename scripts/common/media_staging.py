@@ -6,6 +6,7 @@ import base64
 import logging
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -13,7 +14,7 @@ from urllib.parse import quote
 import requests
 from PIL import Image, ImageOps
 
-from scripts.common.config import DEFAULT_CDN_BRANCH
+from scripts.common.config import DEFAULT_CDN_BRANCH, now_utc, parse_iso_datetime
 
 logger = logging.getLogger(__name__)
 
@@ -253,3 +254,80 @@ class GitHubCdnStager:
                 errors.append(msg)
         self._staged_assets.clear()
         return errors
+
+    def cleanup_orphan_files(
+        self,
+        *,
+        max_age_hours: float = 2.0,
+        current_utc: datetime | None = None,
+    ) -> tuple[int, list[str]]:
+        """Sweep orphan files under `staging/` on `cdn-temp` older than `max_age_hours`.
+
+        Only blobs whose path starts with `staging/` are ever touched.
+        Returns `(deleted_count, error_messages)`.
+        """
+        tree_url = (
+            f"{self.api_base}/repos/{self.owner}/{self.repo}/git/trees/{self.branch}"
+        )
+        resp = self.session.get(tree_url, params={"recursive": "1"}, timeout=30)
+        if resp.status_code == 404:
+            return 0, []
+        resp.raise_for_status()
+
+        tree_entries = resp.json().get("tree", [])
+        staging_blobs = [
+            entry
+            for entry in tree_entries
+            if entry.get("type") == "blob"
+            and str(entry.get("path", "")).startswith("staging/")
+        ]
+        if not staging_blobs:
+            return 0, []
+
+        now = current_utc or now_utc()
+        deleted = 0
+        errors: list[str] = []
+
+        for blob in staging_blobs:
+            path = str(blob["path"])
+            sha = str(blob.get("sha", ""))
+            try:
+                commits_resp = self.session.get(
+                    f"{self.api_base}/repos/{self.owner}/{self.repo}/commits",
+                    params={"sha": self.branch, "path": path, "per_page": 1},
+                    timeout=30,
+                )
+                commits_resp.raise_for_status()
+                commits = commits_resp.json()
+                if not isinstance(commits, list) or not commits:
+                    continue
+
+                commit_obj = commits[0].get("commit", {})
+                date_str = (
+                    commit_obj.get("committer", {}).get("date")
+                    or commit_obj.get("author", {}).get("date")
+                    or ""
+                )
+                if not date_str:
+                    continue
+
+                commit_dt = parse_iso_datetime(date_str)
+                age_hours = (now - commit_dt).total_seconds() / 3600.0
+                if age_hours > max_age_hours:
+                    self.cleanup_asset(
+                        StagedAsset(remote_path=path, raw_url="", sha=sha)
+                    )
+                    deleted += 1
+                    logger.warning(
+                        "Swept orphan file from '%s' (age=%.1fh > %.1fh): %s",
+                        self.branch,
+                        age_hours,
+                        max_age_hours,
+                        path,
+                    )
+            except Exception as exc:
+                msg = f"Failed sweeping orphan '{path}' from '{self.branch}': {exc}"
+                logger.error(msg)
+                errors.append(msg)
+
+        return deleted, errors

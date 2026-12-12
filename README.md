@@ -10,7 +10,9 @@ Automated publishing and performance evaluation pipeline for **MARJIN (`@marjin.
    - Spreadsheet: `MARJIN Content Queue & Calendar` (ID dikonfigurasi lewat environment/secret `SPREADSHEET_ID`)
    - Tab `ig_marjin_queue` (`A:M` + kolom otomatis `N:O` untuk `fb_post_id` & `fb_error_log`): antrean konten yang dibaca dan diupdate oleh `scripts/ig_autopost.py`.
    - Tab `ig_marjin_analytics` (`A:Q`): dibuat otomatis oleh `scripts/ig_analytics.py`, berisi performa & klasifikasi evaluasi per `ig_media_id`.
+   - Tab `fb_marjin_analytics` (`A:M`): dibuat otomatis oleh `scripts/ig_analytics.py`, berisi performa post Facebook Page per `fb_post_id` (`reach`, `views`, `reactions`, `comments`, `shares`, `er_by_reach_pct`).
    - Tab `ig_account_daily` (`A:G`): dibuat otomatis oleh `scripts/ig_analytics.py`, berisi snapshot harian `followers_count`, `follower_delta`, `media_count`, `daily_reach`, dan `daily_views`.
+   - Tab `weekly_insights_summary` (`A:N`): dibuat otomatis oleh `scripts/ig_analytics.py`, berisi agregasi mingguan (per `OVERALL`, `BOOK`, dan `FORMAT`) plus kolom `ai_recommendation` untuk bahan evaluasi AI producer.
    - Tab `Config` dan `Book_Research_Backlog` tidak pernah dimodifikasi oleh skrip.
 
 2. **Integritas Grid 3-Kolom (Terang – Espresso Gelap – Terang)**
@@ -23,6 +25,7 @@ Automated publishing and performance evaluation pipeline for **MARJIN (`@marjin.
    - Semua PNG (Feed, Cover Reels 4:5, Story) diunduh dari Google Drive lalu dikonversi ke **RGB JPEG (`quality=92`)** menggunakan Pillow.
    - File `.mp4` Reels divalidasi langsung tanpa re-encode.
    - Aset di-stage sementara ke branch `cdn-temp` untuk mendapatkan URL HTTPS publik (`raw.githubusercontent.com`), lalu **selalu dihapus di blok `finally`**.
+   - Pengaman tambahan: setiap awal run live, `ig_autopost.py` otomatis menyapu file orphan di folder `staging/` pada branch `cdn-temp` yang usianya `> 2 jam` (`--orphan-max-age-hours`).
 
 4. **Auto-Crosspost ke Facebook Page (`Marjin`)**
    - Setelah publish ke Instagram sukses dan sebelum file sementara di `cdn-temp` dihapus, `scripts/ig_autopost.py` mengambil **Page Access Token** secara dinamis melalui `/me/accounts` dan melakukan cross-post ke Facebook Page (`IMAGE`, `CAROUSEL` album multi-foto, `REELS` via `/video_reels` dengan fallback `/videos`, dan `STORY` via `/photo_stories`).

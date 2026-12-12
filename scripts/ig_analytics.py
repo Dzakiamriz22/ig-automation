@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import argparse
 import logging
+import random
 import sys
+import time
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+import requests
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -18,7 +23,13 @@ from scripts.common.config import (
     ACCOUNT_DAILY_TAB,
     ANALYTICS_HEADERS,
     ANALYTICS_TAB,
+    DEFAULT_META_API_VERSION,
+    FB_ANALYTICS_HEADERS,
+    FB_ANALYTICS_TAB,
     FEED_MEDIA_TYPES,
+    WEEKLY_SUMMARY_HEADERS,
+    WEEKLY_SUMMARY_TAB,
+    WIB,
     format_wib_iso,
     load_settings,
     now_utc,
@@ -27,7 +38,13 @@ from scripts.common.config import (
     setup_logging,
 )
 from scripts.common.google_client import GoogleWorkspaceClient, QueueItem
-from scripts.common.meta_client import MetaAPIError, MetaGraphClient
+from scripts.common.meta_client import (
+    TRANSIENT_HTTP_STATUSES,
+    TRANSIENT_META_ERROR_CODES,
+    MetaAPIError,
+    MetaGraphClient,
+    _extract_insight_number,
+)
 
 logger = logging.getLogger("ig_analytics")
 
@@ -213,6 +230,325 @@ def _resolve_published_datetime(
     return fallback_now
 
 
+class FacebookAnalyticsClient:
+    """Read-only Facebook Page Insights client using dynamic Page Access Token."""
+
+    def __init__(
+        self,
+        meta_access_token: str,
+        *,
+        fb_page_id: str = "",
+        api_version: str = DEFAULT_META_API_VERSION,
+        max_retries: int = 4,
+    ) -> None:
+        self.meta_access_token = meta_access_token
+        self.fb_page_id = fb_page_id.strip()
+        self.api_version = api_version
+        self.base_url = f"https://graph.facebook.com/{api_version}"
+        self.max_retries = max_retries
+        self.session = requests.Session()
+        self._cached_page: tuple[str, str, str] | None = None
+
+    def _request(
+        self,
+        method: str,
+        endpoint: str,
+        *,
+        token: str,
+        params: dict[str, Any] | None = None,
+        timeout: int = 60,
+    ) -> dict[str, Any]:
+        url = f"{self.base_url}/{endpoint.lstrip('/')}"
+        headers = {"Authorization": f"Bearer {token}"}
+
+        for attempt in range(self.max_retries):
+            try:
+                resp = self.session.request(
+                    method=method.upper(),
+                    url=url,
+                    headers=headers,
+                    params=params,
+                    timeout=timeout,
+                )
+            except requests.RequestException as exc:
+                if attempt < self.max_retries - 1:
+                    delay = (2 ** (attempt + 1)) + random.uniform(0.1, 0.8)
+                    logger.warning(
+                        "Network error calling FB analytics %s (%s); retrying in %.1fs...",
+                        endpoint,
+                        exc,
+                        delay,
+                    )
+                    time.sleep(delay)
+                    continue
+                raise MetaAPIError(f"Network error calling FB analytics: {exc}") from exc
+
+            try:
+                payload = resp.json() if resp.content else {}
+            except ValueError:
+                payload = {"raw_text": resp.text}
+
+            if resp.ok and not (isinstance(payload, dict) and "error" in payload):
+                return payload if isinstance(payload, dict) else {"data": payload}
+
+            err_obj = payload.get("error", {}) if isinstance(payload, dict) else {}
+            if not isinstance(err_obj, dict):
+                err_obj = {}
+            code = err_obj.get("code")
+            subcode = err_obj.get("error_subcode")
+            message = err_obj.get("message") or resp.text or f"HTTP {resp.status_code}"
+            is_transient = bool(
+                err_obj.get("is_transient")
+                or resp.status_code in TRANSIENT_HTTP_STATUSES
+                or code in TRANSIENT_META_ERROR_CODES
+            )
+            api_err = MetaAPIError(
+                message,
+                status_code=resp.status_code,
+                code=code,
+                subcode=subcode,
+                fbtrace_id=err_obj.get("fbtrace_id"),
+                is_transient=is_transient,
+                raw_error=err_obj,
+            )
+            if is_transient and attempt < self.max_retries - 1:
+                delay = (2 ** (attempt + 1)) + random.uniform(0.2, 1.0)
+                logger.warning("Transient FB analytics error (%s); retrying in %.1fs...", api_err, delay)
+                time.sleep(delay)
+                continue
+            raise api_err
+
+        raise MetaAPIError("Exhausted Facebook analytics retries unexpectedly.")
+
+    def resolve_page_credentials(self) -> tuple[str, str, str]:
+        """Resolve `(page_id, page_name, page_access_token)` dynamically from `/me/accounts`."""
+        if self._cached_page is not None:
+            return self._cached_page
+
+        resp = self._request(
+            "GET",
+            "me/accounts",
+            token=self.meta_access_token,
+            params={"fields": "id,name,access_token"},
+        )
+        pages = resp.get("data", [])
+        if not isinstance(pages, list) or not pages:
+            raise MetaAPIError("No Facebook Pages returned by /me/accounts.")
+
+        chosen: dict[str, Any] | None = None
+        if self.fb_page_id:
+            for page in pages:
+                if str(page.get("id", "")).strip() == self.fb_page_id:
+                    chosen = page
+                    break
+            if chosen is None:
+                raise MetaAPIError(f"FB_PAGE_ID '{self.fb_page_id}' not found in /me/accounts.")
+        else:
+            for page in pages:
+                if str(page.get("name", "")).strip().lower() == "marjin":
+                    chosen = page
+                    break
+            if chosen is None:
+                chosen = pages[0]
+
+        page_id = str(chosen.get("id", "")).strip()
+        page_name = str(chosen.get("name", "")).strip()
+        page_token = str(chosen.get("access_token", "")).strip()
+        if not page_id or not page_token:
+            raise MetaAPIError("Resolved Facebook Page has empty id or access_token.")
+
+        self._cached_page = (page_id, page_name, page_token)
+        return self._cached_page
+
+    def get_post_details(self, fb_post_id: str, *, is_story: bool = False) -> dict[str, Any]:
+        """Fetch permalink, created_time, reactions, comments, and shares for a Page post."""
+        _, _, page_token = self.resolve_page_credentials()
+        fields = (
+            "permalink_url,created_time"
+            if is_story
+            else "permalink_url,created_time,shares,reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0)"
+        )
+        try:
+            raw = self._request("GET", fb_post_id, token=page_token, params={"fields": fields})
+        except MetaAPIError as exc:
+            if exc.code != 100 or is_story:
+                raise
+            logger.debug("Falling back to minimal FB post fields on %s (%s)", fb_post_id, exc)
+            raw = self._request(
+                "GET",
+                fb_post_id,
+                token=page_token,
+                params={"fields": "permalink_url,created_time"},
+            )
+
+        reactions_count = raw.get("reactions", {}).get("summary", {}).get("total_count")
+        comments_count = raw.get("comments", {}).get("summary", {}).get("total_count")
+        shares_count = raw.get("shares", {}).get("count")
+
+        return {
+            "permalink": raw.get("permalink_url", ""),
+            "created_time": raw.get("created_time", ""),
+            "reactions": reactions_count if isinstance(reactions_count, int) else None,
+            "comments": comments_count if isinstance(comments_count, int) else None,
+            "shares": shares_count if isinstance(shares_count, int) else None,
+        }
+
+    def get_post_insights(self, fb_post_id: str, *, media_type: str) -> dict[str, int | None]:
+        """Fetch Facebook Page post `reach` and `views` safely (None if unavailable)."""
+        _, _, page_token = self.resolve_page_credentials()
+        result: dict[str, int | None] = {"reach": None, "views": None}
+
+        try:
+            reach_resp = self._request(
+                "GET",
+                f"{fb_post_id}/insights",
+                token=page_token,
+                params={"metric": "post_impressions_unique"},
+            )
+            result["reach"] = _extract_insight_number(reach_resp)
+        except MetaAPIError as exc:
+            logger.debug("FB reach unavailable on %s: %s", fb_post_id, exc)
+
+        view_metrics = ["post_media_view"]
+        if media_type == "REELS":
+            view_metrics.append("post_video_views")
+
+        for metric_name in view_metrics:
+            try:
+                views_resp = self._request(
+                    "GET",
+                    f"{fb_post_id}/insights",
+                    token=page_token,
+                    params={"metric": metric_name},
+                )
+                val = _extract_insight_number(views_resp)
+                if val is not None:
+                    result["views"] = val
+                    break
+            except MetaAPIError as exc:
+                logger.debug("FB metric '%s' unavailable on %s: %s", metric_name, fb_post_id, exc)
+
+        return result
+
+
+def _mean_or_blank(values: list[float]) -> float | str:
+    """Return rounded mean for a non-empty numeric list, or empty string."""
+    if not values:
+        return ""
+    return round(sum(values) / len(values), 2)
+
+
+def classify_weekly_recommendation(
+    avg_reach: float | None,
+    avg_save_rate: float | None,
+    avg_share_rate: float | None,
+    avg_er: float | None,
+) -> str:
+    """Produce a concise strategic label for weekly AI producer planning."""
+    if avg_reach is None or avg_reach < 100:
+        return "COLLECTING_DATA"
+    if avg_save_rate is not None and avg_save_rate >= 5.0:
+        return "DOUBLE_DOWN_SAVE_HOOK"
+    if avg_share_rate is not None and avg_share_rate >= 2.0:
+        return "STRONG_SHAREABILITY"
+    if avg_er is not None and avg_er >= 4.0:
+        return "SOLID_MAINTAIN"
+    if avg_er is not None and avg_er < 2.0:
+        return "ITERATE_HOOK_AND_COVER"
+    return "TEST_NEW_ANGLE"
+
+
+def build_weekly_summary_rows(
+    ig_rows: list[dict[str, Any]],
+    fb_rows: list[dict[str, Any]],
+    synced_at_str: str,
+) -> list[dict[str, Any]]:
+    """Aggregate IG + FB performance by WIB ISO week across OVERALL, BOOK, and FORMAT."""
+    fb_reach_by_episode: dict[str, float] = defaultdict(float)
+    for fb in fb_rows:
+        ep = str(fb.get("episode_id", "")).strip()
+        reach_num = _to_number(fb.get("reach"))
+        if ep and reach_num is not None:
+            fb_reach_by_episode[ep] += float(reach_num)
+
+    buckets: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
+
+    for row in ig_rows:
+        pub_raw = str(row.get("published_at", "")).strip()
+        if not pub_raw:
+            continue
+        try:
+            pub_wib = parse_iso_datetime(pub_raw).astimezone(WIB)
+        except ValueError:
+            continue
+
+        iso_year, iso_week, _ = pub_wib.isocalendar()
+        week_wib = f"{iso_year}-W{iso_week:02d}"
+
+        buckets[(week_wib, "OVERALL", "ALL")].append(row)
+
+        book = str(row.get("book_title", "")).strip()
+        if book:
+            buckets[(week_wib, "BOOK", book)].append(row)
+
+        mtype = str(row.get("media_type", "")).strip().upper()
+        if mtype:
+            buckets[(week_wib, "FORMAT", mtype)].append(row)
+
+    summary_rows: list[dict[str, Any]] = []
+    for (week_wib, dimension, label) in sorted(buckets.keys()):
+        group = buckets[(week_wib, dimension, label)]
+        reaches = [float(v) for v in (_to_number(r.get("reach")) for r in group) if v is not None]
+        views = [float(v) for v in (_to_number(r.get("views")) for r in group) if v is not None]
+        save_rates = [float(v) for v in (_to_number(r.get("save_rate_pct")) for r in group) if v is not None]
+        share_rates = [float(v) for v in (_to_number(r.get("share_rate_pct")) for r in group) if v is not None]
+        er_rates = [float(v) for v in (_to_number(r.get("er_by_reach_pct")) for r in group) if v is not None]
+
+        top_count = sum(
+            1 for r in group if str(r.get("evaluation_note", "")).strip() == "TOP_PERFORMER"
+        )
+        fb_total = sum(
+            fb_reach_by_episode.get(str(r.get("episode_id", "")).strip(), 0.0)
+            for r in group
+        )
+        fb_has_data = any(
+            str(r.get("episode_id", "")).strip() in fb_reach_by_episode for r in group
+        )
+
+        avg_reach_val = _mean_or_blank(reaches)
+        avg_save_val = _mean_or_blank(save_rates)
+        avg_share_val = _mean_or_blank(share_rates)
+        avg_er_val = _mean_or_blank(er_rates)
+
+        recommendation = classify_weekly_recommendation(
+            avg_reach_val if isinstance(avg_reach_val, float) else None,
+            avg_save_val if isinstance(avg_save_val, float) else None,
+            avg_share_val if isinstance(avg_share_val, float) else None,
+            avg_er_val if isinstance(avg_er_val, float) else None,
+        )
+
+        summary_rows.append(
+            {
+                "summary_key": f"{week_wib}|{dimension}|{label}",
+                "week_wib": week_wib,
+                "dimension": dimension,
+                "label": label,
+                "post_count": len(group),
+                "avg_ig_reach": avg_reach_val,
+                "avg_ig_views": _mean_or_blank(views),
+                "avg_save_rate_pct": avg_save_val,
+                "avg_share_rate_pct": avg_share_val,
+                "avg_er_by_reach_pct": avg_er_val,
+                "top_performer_count": top_count,
+                "fb_total_reach": round(fb_total, 2) if fb_has_data else "",
+                "ai_recommendation": recommendation,
+                "last_synced_at": synced_at_str,
+            }
+        )
+
+    return summary_rows
+
+
 @dataclass
 class AnalyticsSummary:
     """Summary counters for an analytics sync run."""
@@ -223,6 +559,9 @@ class AnalyticsSummary:
     feed_outside_window_skipped: int = 0
     media_errors: int = 0
     account_snapshot_synced: bool = False
+    fb_media_synced: int = 0
+    fb_errors: int = 0
+    weekly_rows_synced: int = 0
 
 
 def run_analytics(
@@ -231,12 +570,21 @@ def run_analytics(
     feed_window_days: int = 30,
     google_client: GoogleWorkspaceClient | None = None,
     meta_client: MetaGraphClient | None = None,
+    fb_analytics_client: FacebookAnalyticsClient | None = None,
+    enable_fb_analytics: bool | None = None,
     current_utc: datetime | None = None,
 ) -> AnalyticsSummary:
-    """Sync content insights (`ig_marjin_analytics`) and daily account stats (`ig_account_daily`)."""
+    """Sync IG insights, FB Page insights, daily account stats, and weekly summary."""
     settings = None
     if google_client is None or meta_client is None:
         settings = load_settings(require_meta=True, require_google=True, require_staging=False)
+
+    if enable_fb_analytics is not None:
+        fb_enabled = enable_fb_analytics
+    elif settings is not None:
+        fb_enabled = settings.enable_fb_crosspost
+    else:
+        fb_enabled = fb_analytics_client is not None
 
     if google_client is None:
         assert settings is not None
@@ -251,19 +599,39 @@ def run_analytics(
             access_token=settings.meta_access_token,
             api_version=settings.meta_api_version,
         )
+    if fb_enabled and fb_analytics_client is None:
+        assert settings is not None
+        fb_analytics_client = FacebookAnalyticsClient(
+            meta_access_token=settings.meta_access_token,
+            fb_page_id=settings.fb_page_id,
+            api_version=settings.meta_api_version,
+        )
 
     summary = AnalyticsSummary()
     now = current_utc or now_utc()
-    synced_at_str = format_wib_iso(now.astimezone(now_wib().tzinfo))
+    synced_at_str = format_wib_iso(now.astimezone(WIB))
 
     # 1. Ensure destination analytics tabs exist
     existing_tabs = set(google_client.get_spreadsheet_metadata().get("tabs", []))
+    analytics_tab_existed = ANALYTICS_TAB in existing_tabs
+    account_daily_existed = ACCOUNT_DAILY_TAB in existing_tabs
+    fb_tab_existed = FB_ANALYTICS_TAB in existing_tabs
+    weekly_tab_existed = WEEKLY_SUMMARY_TAB in existing_tabs
+
+    required_tabs: list[tuple[str, list[str]]] = [
+        (ANALYTICS_TAB, ANALYTICS_HEADERS),
+        (ACCOUNT_DAILY_TAB, ACCOUNT_DAILY_HEADERS),
+        (WEEKLY_SUMMARY_TAB, WEEKLY_SUMMARY_HEADERS),
+    ]
+    if fb_enabled:
+        required_tabs.append((FB_ANALYTICS_TAB, FB_ANALYTICS_HEADERS))
+
     if not dry_run:
-        google_client.ensure_tab_with_headers(ANALYTICS_TAB, ANALYTICS_HEADERS)
-        google_client.ensure_tab_with_headers(ACCOUNT_DAILY_TAB, ACCOUNT_DAILY_HEADERS)
-        existing_tabs.update({ANALYTICS_TAB, ACCOUNT_DAILY_TAB})
+        for tab_name, headers in required_tabs:
+            google_client.ensure_tab_with_headers(tab_name, headers)
+            existing_tabs.add(tab_name)
     else:
-        for tab_name in (ANALYTICS_TAB, ACCOUNT_DAILY_TAB):
+        for tab_name, _ in required_tabs:
             if tab_name not in existing_tabs:
                 logger.info("[DRY-RUN] Tab '%s' does not exist yet (would be created).", tab_name)
 
@@ -277,7 +645,7 @@ def run_analytics(
 
     analytics_rows: dict[str, dict[str, Any]] = {}
     analytics_row_index: dict[str, int] = {}
-    if ANALYTICS_TAB in existing_tabs:
+    if analytics_tab_existed:
         for row_num, row_dict in google_client.read_table_rows(
             ANALYTICS_TAB, ANALYTICS_HEADERS
         ):
@@ -337,6 +705,7 @@ def run_analytics(
                         expired_row,
                         analytics_row_index,
                     )
+                analytics_rows[media_id] = expired_row
                 summary.stories_expired_preserved += 1
                 continue
 
@@ -417,6 +786,7 @@ def run_analytics(
                         row_payload,
                         analytics_row_index,
                     )
+                analytics_rows[media_id] = row_payload
                 summary.media_synced += 1
             except Exception as exc:
                 summary.media_errors += 1
@@ -516,6 +886,7 @@ def run_analytics(
                     row_payload,
                     analytics_row_index,
                 )
+            analytics_rows[media_id] = row_payload
             summary.media_synced += 1
         except Exception as exc:
             summary.media_errors += 1
@@ -526,11 +897,102 @@ def run_analytics(
                 exc,
             )
 
+    # 3b. Facebook Page Post Analytics (`fb_marjin_analytics`)
+    fb_analytics_rows: dict[str, dict[str, Any]] = {}
+    fb_row_index: dict[str, int] = {}
+    if fb_enabled and fb_analytics_client is not None:
+        if fb_tab_existed:
+            for row_num, row_dict in google_client.read_table_rows(
+                FB_ANALYTICS_TAB, FB_ANALYTICS_HEADERS
+            ):
+                fid = str(row_dict.get("fb_post_id", "")).strip()
+                if fid:
+                    fb_analytics_rows[fid] = row_dict
+                    fb_row_index[fid] = row_num
+
+        fb_items = [item for item in queue_items if item.fb_post_id.strip()]
+        for item in fb_items:
+            fb_id = item.fb_post_id.strip()
+            existing_fb = fb_analytics_rows.get(fb_id, {})
+            prelim_dt = _resolve_published_datetime(item, existing_fb, None, now)
+            prelim_age_hours = max(0.0, (now - prelim_dt).total_seconds() / 3600.0)
+
+            if item.media_type == "STORY" and prelim_age_hours >= 24.0 and fb_id in fb_analytics_rows:
+                continue
+            if item.media_type != "STORY" and prelim_age_hours > feed_window_days * 24.0 and fb_id in fb_analytics_rows:
+                continue
+
+            try:
+                is_story = item.media_type == "STORY"
+                details = fb_analytics_client.get_post_details(fb_id, is_story=is_story)
+                pub_dt = _resolve_published_datetime(
+                    item, existing_fb, details.get("created_time"), now
+                )
+                insights = fb_analytics_client.get_post_insights(
+                    fb_id, media_type=item.media_type
+                )
+
+                reach_val = merge_metric_value(insights.get("reach"), existing_fb.get("reach"))
+                views_val = merge_metric_value(insights.get("views"), existing_fb.get("views"))
+                reactions_val = merge_metric_value(
+                    details.get("reactions"), existing_fb.get("reactions")
+                )
+                comments_val = merge_metric_value(
+                    details.get("comments"), existing_fb.get("comments")
+                )
+                shares_val = merge_metric_value(
+                    details.get("shares"), existing_fb.get("shares")
+                )
+
+                _, _, fb_er = calculate_rates(
+                    reach=_to_number(reach_val),
+                    likes=_to_number(reactions_val),
+                    comments=_to_number(comments_val),
+                    saved=None,
+                    shares=_to_number(shares_val),
+                )
+
+                fb_payload = {
+                    "fb_post_id": fb_id,
+                    "episode_id": item.episode_id,
+                    "media_type": item.media_type,
+                    "book_title": item.book_title,
+                    "published_at": format_wib_iso(pub_dt),
+                    "permalink": details.get("permalink") or existing_fb.get("permalink", ""),
+                    "reach": reach_val,
+                    "views": views_val,
+                    "reactions": reactions_val,
+                    "comments": comments_val,
+                    "shares": shares_val,
+                    "er_by_reach_pct": "" if fb_er is None else fb_er,
+                    "last_synced_at": synced_at_str,
+                }
+                if dry_run:
+                    logger.info("[DRY-RUN] FB analytics upsert %s: %s", item.episode_id, fb_payload)
+                else:
+                    google_client.upsert_table_row(
+                        FB_ANALYTICS_TAB,
+                        FB_ANALYTICS_HEADERS,
+                        "fb_post_id",
+                        fb_payload,
+                        fb_row_index,
+                    )
+                fb_analytics_rows[fb_id] = fb_payload
+                summary.fb_media_synced += 1
+            except Exception as exc:
+                summary.fb_errors += 1
+                logger.error(
+                    "Failed syncing FB analytics for '%s' (%s): %s",
+                    item.episode_id,
+                    fb_id,
+                    exc,
+                )
+
     # 4. Daily account snapshot (`ig_account_daily`)
     try:
         daily_rows: dict[str, dict[str, Any]] = {}
         daily_row_index: dict[str, int] = {}
-        if ACCOUNT_DAILY_TAB in existing_tabs:
+        if account_daily_existed:
             for row_num, row_dict in google_client.read_table_rows(
                 ACCOUNT_DAILY_TAB, ACCOUNT_DAILY_HEADERS
             ):
@@ -539,7 +1001,7 @@ def run_analytics(
                     daily_rows[date_key] = row_dict
                     daily_row_index[date_key] = row_num
 
-        wib_now = now.astimezone(now_wib().tzinfo)
+        wib_now = now.astimezone(WIB)
         today_wib = wib_now.strftime("%Y-%m-%d")
         existing_today = daily_rows.get(today_wib, {})
 
@@ -599,13 +1061,53 @@ def run_analytics(
         summary.media_errors += 1
         logger.error("Failed syncing daily account snapshot: %s", exc)
 
+    # 5. Weekly Insights Summary (`weekly_insights_summary`) for AI producer
+    try:
+        weekly_row_index: dict[str, int] = {}
+        if weekly_tab_existed:
+            for row_num, row_dict in google_client.read_table_rows(
+                WEEKLY_SUMMARY_TAB, WEEKLY_SUMMARY_HEADERS
+            ):
+                s_key = str(row_dict.get("summary_key", "")).strip()
+                if s_key:
+                    weekly_row_index[s_key] = row_num
+
+        weekly_rows = build_weekly_summary_rows(
+            list(analytics_rows.values()),
+            list(fb_analytics_rows.values()),
+            synced_at_str,
+        )
+        for w_row in weekly_rows:
+            if dry_run:
+                logger.info(
+                    "[DRY-RUN] Weekly summary upsert %s: %s",
+                    w_row["summary_key"],
+                    w_row,
+                )
+            else:
+                google_client.upsert_table_row(
+                    WEEKLY_SUMMARY_TAB,
+                    WEEKLY_SUMMARY_HEADERS,
+                    "summary_key",
+                    w_row,
+                    weekly_row_index,
+                )
+            summary.weekly_rows_synced += 1
+    except Exception as exc:
+        summary.media_errors += 1
+        logger.error("Failed building/syncing weekly insights summary: %s", exc)
+
     logger.info(
         "Analytics sync complete | media_synced=%d stories_expired_preserved=%d "
-        "stories_low_views=%d outside_window_skipped=%d account_snapshot=%s errors=%d",
+        "stories_low_views=%d outside_window_skipped=%d fb_media_synced=%d fb_errors=%d "
+        "weekly_rows_synced=%d account_snapshot=%s errors=%d",
         summary.media_synced,
         summary.stories_expired_preserved,
         summary.stories_low_views,
         summary.feed_outside_window_skipped,
+        summary.fb_media_synced,
+        summary.fb_errors,
+        summary.weekly_rows_synced,
         summary.account_snapshot_synced,
         summary.media_errors,
     )
