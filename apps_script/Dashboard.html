@@ -1,0 +1,983 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Monitoring &amp; Analytics Dashboard</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      color-scheme: light dark;
+
+      --bg-light: #F5F1E8;
+      --bg-dark: #141210;
+      --surface-light: #FFFFFF;
+      --surface-dark: #1E1B18;
+      --surface-muted-light: #EAE3D5;
+      --surface-muted-dark: #292420;
+      --text-light: #1C1917;
+      --text-dark: #F5F1E8;
+      --text-muted-light: #6B6258;
+      --text-muted-dark: #B2A89C;
+      --border-light: #DDD4C4;
+      --border-dark: #38312B;
+      --accent-light: #8C4A27;
+      --accent-dark: #E09F67;
+      --ok-bg-light: #E2F4E9;
+      --ok-bg-dark: #193A27;
+      --ok-text-light: #15633A;
+      --ok-text-dark: #8DE0AE;
+      --warn-bg-light: #FEF3C7;
+      --warn-bg-dark: #42300E;
+      --warn-text-light: #92400E;
+      --warn-text-dark: #FCD34D;
+      --err-bg-light: #FEE2E2;
+      --err-bg-dark: #451A1A;
+      --err-text-light: #991B1B;
+      --err-text-dark: #FCA5A5;
+
+      --bg: var(--bg-light);
+      --surface: var(--surface-light);
+      --surface-muted: var(--surface-muted-light);
+      --text: var(--text-light);
+      --text-muted: var(--text-muted-light);
+      --border: var(--border-light);
+      --accent: var(--accent-light);
+      --ok-bg: var(--ok-bg-light);
+      --ok-text: var(--ok-text-light);
+      --warn-bg: var(--warn-bg-light);
+      --warn-text: var(--warn-text-light);
+      --err-bg: var(--err-bg-light);
+      --err-text: var(--err-text-light);
+      --radius: 12px;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: var(--bg-dark);
+        --surface: var(--surface-dark);
+        --surface-muted: var(--surface-muted-dark);
+        --text: var(--text-dark);
+        --text-muted: var(--text-muted-dark);
+        --border: var(--border-dark);
+        --accent: var(--accent-dark);
+        --ok-bg: var(--ok-bg-dark);
+        --ok-text: var(--ok-text-dark);
+        --warn-bg: var(--warn-bg-dark);
+        --warn-text: var(--warn-text-dark);
+        --err-bg: var(--err-bg-dark);
+        --err-text: var(--err-text-dark);
+      }
+    }
+
+    @supports (color: light-dark(white, black)) {
+      :root {
+        --bg: light-dark(var(--bg-light), var(--bg-dark));
+        --surface: light-dark(var(--surface-light), var(--surface-dark));
+        --surface-muted: light-dark(var(--surface-muted-light), var(--surface-muted-dark));
+        --text: light-dark(var(--text-light), var(--text-dark));
+        --text-muted: light-dark(var(--text-muted-light), var(--text-muted-dark));
+        --border: light-dark(var(--border-light), var(--border-dark));
+        --accent: light-dark(var(--accent-light), var(--accent-dark));
+        --ok-bg: light-dark(var(--ok-bg-light), var(--ok-bg-dark));
+        --ok-text: light-dark(var(--ok-text-light), var(--ok-text-dark));
+        --warn-bg: light-dark(var(--warn-bg-light), var(--warn-bg-dark));
+        --warn-text: light-dark(var(--warn-text-light), var(--warn-text-dark));
+        --err-bg: light-dark(var(--err-bg-light), var(--err-bg-dark));
+        --err-text: light-dark(var(--err-text-light), var(--err-text-dark));
+      }
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 20px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+
+    .container {
+      max-width: 1280px;
+      margin: 0 auto;
+    }
+
+    .header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+
+    .title-group h1 {
+      margin: 0;
+      font-size: 1.35rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .subtitle {
+      margin: 2px 0 0;
+      color: var(--text-muted);
+      font-size: 0.85rem;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    button {
+      font-family: inherit;
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+      border-radius: 8px;
+      padding: 8px 13px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      transition: opacity 0.15s ease;
+    }
+
+    button:hover:not(:disabled) { opacity: 0.85; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    button.primary {
+      background: var(--accent);
+      color: #FFFFFF;
+      border-color: var(--accent);
+    }
+
+    .status-toast {
+      margin-bottom: 14px;
+      padding: 10px 14px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 0.88rem;
+      display: none;
+    }
+    .status-toast.visible { display: block; }
+    .status-toast.ok { background: var(--ok-bg); color: var(--ok-text); border-color: transparent; }
+    .status-toast.err { background: var(--err-bg); color: var(--err-text); border-color: transparent; }
+
+    .alert-banner {
+      margin-bottom: 14px;
+      padding: 12px 16px;
+      border-radius: var(--radius);
+      background: var(--err-bg);
+      color: var(--err-text);
+      font-weight: 600;
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+    }
+
+    .kpi-label {
+      color: var(--text-muted);
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      font-weight: 600;
+    }
+
+    .kpi-value {
+      font-size: 1.6rem;
+      font-weight: 700;
+      margin: 4px 0 2px;
+    }
+
+    .kpi-sub {
+      font-size: 0.82rem;
+      color: var(--text-muted);
+    }
+
+    /* Accessible single-row scrollable tablist */
+    .tablist {
+      display: flex;
+      gap: 4px;
+      overflow-x: auto;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 16px;
+      scrollbar-width: thin;
+    }
+
+    [role="tab"] {
+      position: relative;
+      flex: none;
+      border: none;
+      background: transparent;
+      border-radius: 6px 6px 0 0;
+      padding: 10px 14px;
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+
+    [role="tab"][aria-selected="true"] {
+      color: var(--accent);
+    }
+
+    [role="tab"][aria-selected="true"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 0 0;
+      border-block-end: 3px solid var(--accent);
+    }
+
+    .panel-inner {
+      padding-top: 2px;
+    }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 16px;
+      margin-bottom: 18px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+    }
+
+    .card h2 {
+      margin: 0 0 12px;
+      font-size: 1rem;
+      font-weight: 700;
+    }
+
+    .chart-box {
+      position: relative;
+      height: 240px;
+      width: 100%;
+    }
+
+    /* 3-column IG feed grid preview */
+    .ig-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .ig-tile {
+      border-radius: 10px;
+      padding: 12px;
+      min-height: 112px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      border: 1px solid var(--border);
+    }
+
+    .ig-tile.paper {
+      background: #F5F1E8;
+      color: #1C1917;
+    }
+
+    .ig-tile.espresso {
+      background: #1C1917;
+      color: #F5F1E8;
+      border-color: #3A332D;
+    }
+
+    .ig-tile-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.72rem;
+      font-weight: 700;
+    }
+
+    .ig-tile-title {
+      font-weight: 700;
+      font-size: 0.85rem;
+      margin: 6px 0 4px;
+      word-break: break-word;
+    }
+
+    .ig-tile-meta {
+      font-size: 0.72rem;
+      opacity: 0.8;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      background: var(--surface-muted);
+      color: var(--text);
+      white-space: nowrap;
+    }
+
+    .badge.ok { background: var(--ok-bg); color: var(--ok-text); }
+    .badge.warn { background: var(--warn-bg); color: var(--warn-text); }
+    .badge.err { background: var(--err-bg); color: var(--err-text); }
+
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+
+    .filter-btn[aria-pressed="true"] {
+      background: var(--accent);
+      color: #FFFFFF;
+      border-color: var(--accent);
+    }
+
+    /* Responsive semantic tables */
+    .table-wrapper {
+      overflow: auto;
+      max-inline-size: 100%;
+      max-block-size: min(520px, 70vh);
+      container-type: inline-size;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+      font-size: 0.84rem;
+    }
+
+    caption {
+      text-align: left;
+      font-weight: 700;
+      padding: 10px 14px;
+      background: var(--surface-muted);
+      border-bottom: 1px solid var(--border);
+    }
+
+    thead th {
+      position: sticky;
+      inset-block-start: 0;
+      z-index: 2;
+      background: var(--surface-muted);
+      color: var(--text);
+      text-align: left;
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    tbody th, tbody td {
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    tbody th {
+      position: sticky;
+      inset-inline-start: 0;
+      z-index: 1;
+      background: var(--surface);
+      text-align: left;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    a { color: var(--accent); text-decoration: none; font-weight: 600; }
+    a:hover { text-decoration: underline; }
+
+    .empty-state {
+      padding: 24px;
+      text-align: center;
+      color: var(--text-muted);
+    }
+
+    @container (width < 600px) {
+      table, thead, tbody, tr, th, td { display: block; }
+      thead { display: none; }
+      tr {
+        margin: 10px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        overflow: hidden;
+      }
+      tbody th {
+        position: sticky;
+        inset-block-start: 0;
+        z-index: 2;
+        background: var(--surface-muted);
+      }
+      tbody td {
+        border-bottom: 1px solid var(--border);
+      }
+      tbody td:last-child { border-bottom: none; }
+      tbody td[data-label]::before {
+        content: attr(data-label) ": ";
+        font-weight: 700;
+        color: var(--text-muted);
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <div class="title-group">
+        <h1>Monitoring &amp; Analytics Dashboard</h1>
+        <p class="subtitle">
+          <span id="last-sync">Memuat data...</span>
+          <span id="trigger-pill" class="badge">Trigger: ...</span>
+        </p>
+      </div>
+      <div class="actions">
+        <button type="button" id="btn-refresh" onclick="loadData()">↻ Refresh</button>
+        <button type="button" id="btn-dry" onclick="triggerAction('dry_run')">🧪 Dry-Run</button>
+        <button type="button" class="primary" id="btn-pub" onclick="triggerAction('autopost_live')">🚀 Publish Live</button>
+        <button type="button" id="btn-ana" onclick="triggerAction('analytics_live')">📊 Sync Analytics</button>
+      </div>
+    </header>
+
+    <div id="status-toast" class="status-toast" role="status" aria-live="polite"></div>
+    <div id="grid-alert" class="alert-banner" hidden></div>
+
+    <section class="kpi-grid" aria-label="Ringkasan KPI">
+      <div class="kpi-card">
+        <div class="kpi-label">Followers (IG)</div>
+        <div class="kpi-value" id="kpi-followers">-</div>
+        <div class="kpi-sub" id="kpi-followers-sub">Belum ada snapshot</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Antrean Konten</div>
+        <div class="kpi-value" id="kpi-queue">-</div>
+        <div class="kpi-sub" id="kpi-queue-sub">-</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Rata-rata Save Rate</div>
+        <div class="kpi-value" id="kpi-save">-</div>
+        <div class="kpi-sub">Target Top Performer &ge; 5%</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Avg Share Rate / ER</div>
+        <div class="kpi-value" id="kpi-er">-</div>
+        <div class="kpi-sub" id="kpi-er-sub">-</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Facebook Reach</div>
+        <div class="kpi-value" id="kpi-fb">-</div>
+        <div class="kpi-sub" id="kpi-fb-sub">-</div>
+      </div>
+    </section>
+
+    <div class="tablist" role="tablist" aria-label="Tampilan Dashboard">
+      <button type="button" role="tab" id="tab-overview" aria-selected="true">Overview &amp; Grid</button>
+      <button type="button" role="tab" id="tab-queue" aria-selected="false">Antrean Konten</button>
+      <button type="button" role="tab" id="tab-analytics" aria-selected="false">IG &amp; FB Analytics</button>
+      <button type="button" role="tab" id="tab-weekly" aria-selected="false">Weekly AI Summary</button>
+    </div>
+
+    <section role="tabpanel" id="panel-overview" aria-labelledby="tab-overview" tabindex="0">
+      <div class="panel-inner">
+        <div class="two-col">
+          <div class="card">
+            <h2>Pertumbuhan Follower &amp; Reach Harian</h2>
+            <div class="chart-box"><canvas id="chart-daily"></canvas></div>
+          </div>
+          <div class="card">
+            <h2>Performa per Format Konten (Avg Reach &amp; ER)</h2>
+            <div class="chart-box"><canvas id="chart-format"></canvas></div>
+          </div>
+        </div>
+        <div class="card">
+          <h2>Preview Pola Grid Feed 3-Kolom (Terbaru / Terjadwal)</h2>
+          <div id="ig-grid-preview" class="ig-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <section role="tabpanel" id="panel-queue" aria-labelledby="tab-queue" hidden>
+      <div class="panel-inner">
+        <div class="filter-bar" aria-label="Filter status antrean">
+          <button type="button" class="filter-btn" aria-pressed="true" onclick="setQueueFilter('ALL', this)">Semua</button>
+          <button type="button" class="filter-btn" aria-pressed="false" onclick="setQueueFilter('READY', this)">READY</button>
+          <button type="button" class="filter-btn" aria-pressed="false" onclick="setQueueFilter('PUBLISHED', this)">PUBLISHED</button>
+          <button type="button" class="filter-btn" aria-pressed="false" onclick="setQueueFilter('ERROR', this)">ERROR</button>
+          <button type="button" class="filter-btn" aria-pressed="false" onclick="setQueueFilter('PLANNED', this)">PLANNED</button>
+          <button type="button" class="filter-btn" aria-pressed="false" onclick="setQueueFilter('STORY', this)">STORY Only</button>
+        </div>
+        <div tabindex="0" role="region" aria-labelledby="cap-queue" class="table-wrapper">
+          <table>
+            <caption id="cap-queue">Antrean Konten IG &amp; Cross-Post Facebook</caption>
+            <thead>
+              <tr>
+                <th>Episode</th>
+                <th>Tipe</th>
+                <th>Grid</th>
+                <th>Jadwal (WIB)</th>
+                <th>Status IG</th>
+                <th>IG Media ID</th>
+                <th>FB Post ID</th>
+                <th>Error Log</th>
+              </tr>
+            </thead>
+            <tbody id="tbody-queue"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section role="tabpanel" id="panel-analytics" aria-labelledby="tab-analytics" hidden>
+      <div class="panel-inner">
+        <div tabindex="0" role="region" aria-labelledby="cap-ig-ana" class="table-wrapper" style="margin-bottom: 18px;">
+          <table>
+            <caption id="cap-ig-ana">Metrik Per Konten Instagram</caption>
+            <thead>
+              <tr>
+                <th>Episode</th>
+                <th>Tipe</th>
+                <th>Buku</th>
+                <th>Views</th>
+                <th>Reach</th>
+                <th>Save %</th>
+                <th>Share %</th>
+                <th>ER %</th>
+                <th>Evaluasi</th>
+                <th>Link</th>
+              </tr>
+            </thead>
+            <tbody id="tbody-ig-ana"></tbody>
+          </table>
+        </div>
+
+        <div tabindex="0" role="region" aria-labelledby="cap-fb-ana" class="table-wrapper">
+          <table>
+            <caption id="cap-fb-ana">Metrik Cross-Post Facebook Page</caption>
+            <thead>
+              <tr>
+                <th>Episode</th>
+                <th>Tipe</th>
+                <th>Reach</th>
+                <th>Views</th>
+                <th>Reactions</th>
+                <th>Comments</th>
+                <th>Shares</th>
+                <th>ER %</th>
+                <th>Link</th>
+              </tr>
+            </thead>
+            <tbody id="tbody-fb-ana"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section role="tabpanel" id="panel-weekly" aria-labelledby="tab-weekly" hidden>
+      <div class="panel-inner">
+        <div tabindex="0" role="region" aria-labelledby="cap-weekly" class="table-wrapper">
+          <table>
+            <caption id="cap-weekly">Ringkasan Evaluasi Mingguan (AI Producer Feed)</caption>
+            <thead>
+              <tr>
+                <th>Minggu</th>
+                <th>Dimensi</th>
+                <th>Label</th>
+                <th>Post</th>
+                <th>Avg IG Reach</th>
+                <th>Avg Save %</th>
+                <th>Avg Share %</th>
+                <th>Avg ER %</th>
+                <th>FB Reach</th>
+                <th>Rekomendasi</th>
+              </tr>
+            </thead>
+            <tbody id="tbody-weekly"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    let state = null;
+    let queueFilter = 'ALL';
+    let dailyChart = null;
+    let formatChart = null;
+
+    const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+    const panels = Array.from(document.querySelectorAll('[role="tabpanel"]'));
+
+    function selectTab(tab) {
+      tabs.forEach((t, idx) => {
+        const active = t === tab;
+        t.setAttribute('aria-selected', active ? 'true' : 'false');
+        const panel = panels[idx];
+        if (active) {
+          panel.removeAttribute('hidden');
+          panel.setAttribute('tabindex', '0');
+        } else {
+          panel.setAttribute('hidden', '');
+          panel.removeAttribute('tabindex');
+        }
+      });
+    }
+
+    tabs.forEach((tab, idx) => {
+      tab.addEventListener('click', () => selectTab(tab));
+      tab.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowRight') {
+          const next = tabs[(idx + 1) % tabs.length];
+          selectTab(next);
+          next.focus();
+        } else if (e.key === 'ArrowLeft') {
+          const prev = tabs[(idx - 1 + tabs.length) % tabs.length];
+          selectTab(prev);
+          prev.focus();
+        }
+      });
+    });
+
+    function escapeHtml(val) {
+      return String(val === null || val === undefined ? '' : val)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function fmtNum(val, suffix = '') {
+      if (val === null || val === undefined || val === '') return '-';
+      const n = Number(val);
+      if (!Number.isFinite(n)) return escapeHtml(val);
+      return n.toLocaleString('id-ID') + suffix;
+    }
+
+    function badgeClassForStatus(status) {
+      const s = String(status || '').toUpperCase();
+      if (s === 'PUBLISHED' || s === 'TOP_PERFORMER' || s === 'SOLID' || s === 'DOUBLE_DOWN_SAVE_HOOK' || s === 'STRONG_SHAREABILITY') return 'ok';
+      if (s === 'ERROR' || s === 'NEEDS_HOOK_IMPROVEMENT' || s === 'ITERATE_HOOK_AND_COVER') return 'err';
+      if (s === 'READY' || s === 'COLLECTING_DATA' || s === 'LOW_VIEWS_WAITING') return 'warn';
+      return '';
+    }
+
+    function showToast(msg, kind) {
+      const el = document.getElementById('status-toast');
+      el.textContent = msg;
+      el.className = 'status-toast visible ' + (kind || '');
+    }
+
+    function setButtonsDisabled(disabled) {
+      ['btn-refresh', 'btn-dry', 'btn-pub', 'btn-ana'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.disabled = disabled;
+      });
+    }
+
+    function triggerAction(action) {
+      setButtonsDisabled(true);
+      showToast('Mengirim permintaan ke GitHub Actions...', '');
+      google.script.run
+        .withSuccessHandler((res) => {
+          setButtonsDisabled(false);
+          showToast(res.message || 'Berhasil dikirim.', 'ok');
+          loadData();
+        })
+        .withFailureHandler((err) => {
+          setButtonsDisabled(false);
+          showToast('Gagal: ' + (err && err.message ? err.message : err), 'err');
+        })
+        .runDashboardAction(action);
+    }
+
+    function loadData() {
+      setButtonsDisabled(true);
+      google.script.run
+        .withSuccessHandler((data) => {
+          setButtonsDisabled(false);
+          state = data;
+          renderAll();
+        })
+        .withFailureHandler((err) => {
+          setButtonsDisabled(false);
+          showToast('Gagal memuat data Sheet: ' + (err && err.message ? err.message : err), 'err');
+        })
+        .getDashboardData();
+    }
+
+    function renderAll() {
+      if (!state) return;
+      const k = state.kpis;
+
+      document.getElementById('last-sync').textContent = 'Terakhir dimuat: ' + state.generatedAtWib;
+      const pill = document.getElementById('trigger-pill');
+      const trigCount = (state.activeTriggers || []).length;
+      pill.textContent = trigCount >= 2 ? `Auto-Trigger Aktif (${trigCount})` : `Trigger Belum Lengkap (${trigCount})`;
+      pill.className = 'badge ' + (trigCount >= 2 ? 'ok' : 'warn');
+
+      const alertEl = document.getElementById('grid-alert');
+      if (k.gridBlocked) {
+        alertEl.hidden = false;
+        alertEl.textContent = `PERINGATAN GRID: Feed tertahan karena ERROR pada ${k.gridErrorEpisode}. Perbaiki error_log lalu ubah status ke READY.`;
+      } else {
+        alertEl.hidden = true;
+      }
+
+      document.getElementById('kpi-followers').textContent = fmtNum(k.followers);
+      const deltaTxt = k.followerDelta === null ? 'Delta belum tersedia' : `Delta harian: ${k.followerDelta >= 0 ? '+' : ''}${k.followerDelta} | Media: ${fmtNum(k.mediaCount)}`;
+      document.getElementById('kpi-followers-sub').textContent = deltaTxt;
+
+      document.getElementById('kpi-queue').textContent = `${k.queueCounts.PUBLISHED} / ${k.queueCounts.total}`;
+      document.getElementById('kpi-queue-sub').textContent = `READY: ${k.queueCounts.READY} | PLANNED: ${k.queueCounts.PLANNED} | ERROR: ${k.queueCounts.ERROR}`;
+
+      document.getElementById('kpi-save').textContent = fmtNum(k.avgSaveRate, '%');
+      document.getElementById('kpi-er').textContent = `${fmtNum(k.avgShareRate, '%')} / ${fmtNum(k.avgEr, '%')}`;
+      document.getElementById('kpi-er-sub').textContent = `${k.igSyncedCount} konten IG terekam`;
+
+      document.getElementById('kpi-fb').textContent = fmtNum(k.fbTotalReach);
+      document.getElementById('kpi-fb-sub').textContent = `${k.fbSyncedCount} post FB terekam`;
+
+      renderGridPreview();
+      renderQueueTable();
+      renderAnalyticsTables();
+      renderWeeklyTable();
+      renderCharts();
+    }
+
+    function renderGridPreview() {
+      const container = document.getElementById('ig-grid-preview');
+      const feedRows = (state.queueRows || []).filter((r) => ['CAROUSEL', 'REELS', 'IMAGE'].includes(String(r.media_type || '').toUpperCase()));
+      if (!feedRows.length) {
+        container.innerHTML = '<div class="empty-state">Belum ada item Feed di antrean.</div>';
+        return;
+      }
+      // Show newest-first 9 Feed items in 3-column Instagram profile grid order
+      const latestNine = feedRows.slice(-9).reverse();
+      container.innerHTML = latestNine.map((r) => {
+        const mt = String(r.media_type || '').toUpperCase();
+        const tileClass = mt === 'REELS' ? 'espresso' : 'paper';
+        const st = String(r.status || '').toUpperCase();
+        const badgeCls = badgeClassForStatus(st);
+        return `
+          <div class="ig-tile ${tileClass}">
+            <div class="ig-tile-top">
+              <span>${escapeHtml(mt)}</span>
+              <span class="badge ${badgeCls}">${escapeHtml(st)}</span>
+            </div>
+            <div class="ig-tile-title">${escapeHtml(r.episode_id)}</div>
+            <div class="ig-tile-meta">${escapeHtml(String(r.publish_at || '').slice(0, 16).replace('T', ' '))}</div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function setQueueFilter(filterVal, btn) {
+      queueFilter = filterVal;
+      document.querySelectorAll('.filter-btn').forEach((b) => b.setAttribute('aria-pressed', b === btn ? 'true' : 'false'));
+      renderQueueTable();
+    }
+
+    function renderQueueTable() {
+      const tbody = document.getElementById('tbody-queue');
+      let rows = state.queueRows || [];
+      if (queueFilter === 'STORY') {
+        rows = rows.filter((r) => String(r.media_type || '').toUpperCase() === 'STORY');
+      } else if (queueFilter !== 'ALL') {
+        rows = rows.filter((r) => String(r.status || '').toUpperCase() === queueFilter);
+      }
+
+      if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="8" class="empty-state">Tidak ada baris yang cocok dengan filter.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = rows.map((r) => {
+        const st = String(r.status || '').toUpperCase();
+        const errText = [r.error_log, r.fb_error_log].filter(Boolean).join(' | ');
+        return `
+          <tr>
+            <th>${escapeHtml(r.episode_id)}</th>
+            <td data-label="Tipe">${escapeHtml(r.media_type)}</td>
+            <td data-label="Grid">${escapeHtml(r.grid_col)}</td>
+            <td data-label="Jadwal">${escapeHtml(String(r.publish_at || '').replace('T', ' ').slice(0, 19))}</td>
+            <td data-label="Status"><span class="badge ${badgeClassForStatus(st)}">${escapeHtml(st)}</span></td>
+            <td data-label="IG ID">${escapeHtml(r.ig_media_id || '-')}</td>
+            <td data-label="FB ID">${escapeHtml(r.fb_post_id || '-')}</td>
+            <td data-label="Error">${escapeHtml(errText || '-')}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function renderAnalyticsTables() {
+      const igBody = document.getElementById('tbody-ig-ana');
+      const igRows = state.igAnalytics || [];
+      if (!igRows.length) {
+        igBody.innerHTML = '<tr><td colspan="10" class="empty-state">Belum ada konten IG yang di-publish &amp; ditarik metriknya.</td></tr>';
+      } else {
+        igBody.innerHTML = igRows.map((r) => {
+          const note = String(r.evaluation_note || '');
+          const linkHtml = r.permalink ? `<a href="${escapeHtml(r.permalink)}" target="_blank" rel="noopener noreferrer">Buka</a>` : '-';
+          return `
+            <tr>
+              <th>${escapeHtml(r.episode_id)}</th>
+              <td data-label="Tipe">${escapeHtml(r.media_type)}</td>
+              <td data-label="Buku">${escapeHtml(r.book_title)}</td>
+              <td data-label="Views">${fmtNum(r.views)}</td>
+              <td data-label="Reach">${fmtNum(r.reach)}</td>
+              <td data-label="Save %">${fmtNum(r.save_rate_pct, '%')}</td>
+              <td data-label="Share %">${fmtNum(r.share_rate_pct, '%')}</td>
+              <td data-label="ER %">${fmtNum(r.er_by_reach_pct, '%')}</td>
+              <td data-label="Evaluasi"><span class="badge ${badgeClassForStatus(note)}">${escapeHtml(note || '-')}</span></td>
+              <td data-label="Link">${linkHtml}</td>
+            </tr>
+          `;
+        }).join('');
+      }
+
+      const fbBody = document.getElementById('tbody-fb-ana');
+      const fbRows = state.fbAnalytics || [];
+      if (!fbRows.length) {
+        fbBody.innerHTML = '<tr><td colspan="9" class="empty-state">Belum ada data analytics Facebook Page.</td></tr>';
+      } else {
+        fbBody.innerHTML = fbRows.map((r) => {
+          const linkHtml = r.permalink ? `<a href="${escapeHtml(r.permalink)}" target="_blank" rel="noopener noreferrer">Buka</a>` : '-';
+          return `
+            <tr>
+              <th>${escapeHtml(r.episode_id)}</th>
+              <td data-label="Tipe">${escapeHtml(r.media_type)}</td>
+              <td data-label="Reach">${fmtNum(r.reach)}</td>
+              <td data-label="Views">${fmtNum(r.views)}</td>
+              <td data-label="Reactions">${fmtNum(r.reactions)}</td>
+              <td data-label="Comments">${fmtNum(r.comments)}</td>
+              <td data-label="Shares">${fmtNum(r.shares)}</td>
+              <td data-label="ER %">${fmtNum(r.er_by_reach_pct, '%')}</td>
+              <td data-label="Link">${linkHtml}</td>
+            </tr>
+          `;
+        }).join('');
+      }
+    }
+
+    function renderWeeklyTable() {
+      const tbody = document.getElementById('tbody-weekly');
+      const rows = state.weeklySummary || [];
+      if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="10" class="empty-state">Ringkasan mingguan otomatis muncul setelah ada konten ter-publish.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = rows.map((r) => {
+        const rec = String(r.ai_recommendation || '');
+        return `
+          <tr>
+            <th>${escapeHtml(r.week_wib)}</th>
+            <td data-label="Dimensi">${escapeHtml(r.dimension)}</td>
+            <td data-label="Label">${escapeHtml(r.label)}</td>
+            <td data-label="Post">${fmtNum(r.post_count)}</td>
+            <td data-label="Avg IG Reach">${fmtNum(r.avg_ig_reach)}</td>
+            <td data-label="Avg Save %">${fmtNum(r.avg_save_rate_pct, '%')}</td>
+            <td data-label="Avg Share %">${fmtNum(r.avg_share_rate_pct, '%')}</td>
+            <td data-label="Avg ER %">${fmtNum(r.avg_er_by_reach_pct, '%')}</td>
+            <td data-label="FB Reach">${fmtNum(r.fb_total_reach)}</td>
+            <td data-label="Rekomendasi"><span class="badge ${badgeClassForStatus(rec)}">${escapeHtml(rec || '-')}</span></td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function chartColors() {
+      const isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+      return {
+        text: isDark ? '#F5F1E8' : '#1C1917',
+        grid: isDark ? 'rgba(245, 241, 232, 0.12)' : 'rgba(28, 25, 23, 0.1)',
+        accent: isDark ? '#E09F67' : '#8C4A27',
+        secondary: isDark ? '#8DE0AE' : '#15633A',
+      };
+    }
+
+    function renderCharts() {
+      if (typeof Chart === 'undefined' || !state) return;
+      const c = chartColors();
+
+      const daily = state.accountDaily || [];
+      const labelsDaily = daily.map((d) => String(d.date_wib || ''));
+      const followersData = daily.map((d) => (d.followers_count === '' ? null : Number(d.followers_count)));
+      const reachData = daily.map((d) => (d.daily_reach === '' ? null : Number(d.daily_reach)));
+
+      if (dailyChart) dailyChart.destroy();
+      dailyChart = new Chart(document.getElementById('chart-daily'), {
+        type: 'line',
+        data: {
+          labels: labelsDaily,
+          datasets: [
+            { label: 'Followers', data: followersData, borderColor: c.accent, backgroundColor: c.accent, tension: 0.25, yAxisID: 'y' },
+            { label: 'Daily Reach', data: reachData, borderColor: c.secondary, backgroundColor: c.secondary, tension: 0.25, yAxisID: 'y1' },
+          ],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { labels: { color: c.text } } },
+          scales: {
+            x: { ticks: { color: c.text }, grid: { color: c.grid } },
+            y: { position: 'left', ticks: { color: c.text }, grid: { color: c.grid } },
+            y1: { position: 'right', ticks: { color: c.text }, grid: { drawOnChartArea: false } },
+          },
+        },
+      });
+
+      const fmts = ['CAROUSEL', 'REELS', 'IMAGE', 'STORY'];
+      const fs = state.formatStats || {};
+      if (formatChart) formatChart.destroy();
+      formatChart = new Chart(document.getElementById('chart-format'), {
+        type: 'bar',
+        data: {
+          labels: fmts,
+          datasets: [
+            { label: 'Avg Save Rate (%)', data: fmts.map((f) => (fs[f] ? fs[f].avgSaveRate : 0)), backgroundColor: c.accent },
+            { label: 'Avg ER (%)', data: fmts.map((f) => (fs[f] ? fs[f].avgEr : 0)), backgroundColor: c.secondary },
+          ],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { labels: { color: c.text } } },
+          scales: {
+            x: { ticks: { color: c.text }, grid: { color: c.grid } },
+            y: { beginAtZero: true, ticks: { color: c.text }, grid: { color: c.grid } },
+          },
+        },
+      });
+    }
+
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+      if (state) renderCharts();
+    });
+
+    loadData();
+  </script>
+</body>
+</html>
