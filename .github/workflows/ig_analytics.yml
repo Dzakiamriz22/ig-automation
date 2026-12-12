@@ -2,7 +2,7 @@ name: MARJIN IG Analytics & Evaluation
 
 on:
   schedule:
-    - cron: "0 */6 * * *"
+    - cron: "17 */6 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
