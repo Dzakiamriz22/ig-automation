@@ -1,6 +1,6 @@
-# Instagram & Facebook Page Auto-Posting + Analytics System
+# Instagram, Facebook Page & Threads Auto-Posting + Analytics System
 
-Automated publishing, cross-posting, and performance evaluation pipeline powered by Python, Meta Graph API (`v22.0`), Google Drive API, Google Sheets API, and GitHub Actions.
+Automated publishing, cross-posting, and performance evaluation pipeline powered by Python, Meta Graph API (`v22.0`), Official Threads API (`v1.0`), Google Drive API, Google Sheets API, and GitHub Actions.
 
 ---
 
@@ -13,6 +13,8 @@ Automated publishing, cross-posting, and performance evaluation pipeline powered
    - **Facebook Analytics Tab (`A:M`)**: dibuat otomatis oleh `scripts/ig_analytics.py`, berisi metrik performa per `fb_post_id` (`reach`, `views`, `reactions`, `comments`, `shares`, `er_by_reach_pct`).
    - **Account Daily Tab (`A:G`)**: dibuat otomatis oleh `scripts/ig_analytics.py`, berisi snapshot harian `followers_count`, `follower_delta`, `media_count`, `daily_reach`, dan `daily_views`.
    - **Weekly Summary Tab (`A:N`)**: dibuat otomatis oleh `scripts/ig_analytics.py`, berisi agregasi mingguan (per `OVERALL`, `BOOK`, dan `FORMAT`) beserta rekomendasi evaluasi otomatis.
+   - **Threads Queue Tab (`A:M`)**: antrean publikasi Threads (`TEXT`, `IMAGE`, `CAROUSEL`, plus `self_reply_text` & `topic_tag`) yang dikelola oleh `scripts/threads_autopost.py`.
+   - **Threads Analytics Tab (`A:N`)**: dibuat otomatis oleh `scripts/threads_analytics.py`, berisi metrik `views`, `likes`, `replies`, `reposts`, `quotes`, dan `engagement_rate_pct`.
 
 2. **Integritas Grid 3-Kolom**
    - Feed diproses **secara kronologis** berdasarkan `publish_at`.
@@ -31,6 +33,11 @@ Automated publishing, cross-posting, and performance evaluation pipeline powered
    - Proses Facebook terisolasi penuh: jika cross-post Facebook gagal, status Instagram tetap `PUBLISHED` (tidak mengganggu proteksi grid) dan pesan error hanya dicatat ke kolom `fb_error_log`.
    - Anti double-post: baris yang sudah memiliki `fb_post_id` otomatis dilewati.
 
+5. **Official Threads API Pipeline & Auto Self-Reply**
+   - `scripts/threads_autopost.py` memproses antrean Threads (`TEXT`, `IMAGE`, `CAROUSEL` 2–10 item) dengan validasi panjang teks (`<= 500` karakter) dan `topic_tag` (`1–50` karakter tanpa `.`), staging gambar lewat `cdn-temp`, polling container `FINISHED`, serta otomatis membalas thread (`reply_to_id`) setelah jeda 30 detik jika `self_reply_text` diisi.
+   - `scripts/threads_analytics.py` menarik metrik `views`, `likes`, `replies`, `reposts`, dan `quotes`.
+   - `scripts/threads_refresh_token.py` memperpanjang token 60 hari via `refresh_access_token` dan dapat mengupdate GitHub Secret `THREADS_ACCESS_TOKEN` otomatis jika `GH_SECRETS_TOKEN` tersedia.
+
 ---
 
 ## Struktur Direktori
@@ -38,20 +45,28 @@ Automated publishing, cross-posting, and performance evaluation pipeline powered
 ```text
 ig-automation/
 ├── .github/workflows/
-│   ├── ig_autopost.yml          # Jalan otomatis setiap 30 menit
-│   └── ig_analytics.yml         # Jalan otomatis setiap 6 jam
+│   ├── ig_autopost.yml             # IG & FB auto-publish setiap 30 menit
+│   ├── ig_analytics.yml            # IG & FB analytics setiap 6 jam
+│   ├── threads_autopost.yml        # Threads auto-publish setiap 30 menit
+│   ├── threads_analytics.yml       # Threads analytics setiap 6 jam
+│   └── threads_refresh_token.yml   # Refresh token Threads 60-hari bulanan
 ├── scripts/
 │   ├── common/
-│   │   ├── config.py            # Konfigurasi, skema tab, helper waktu WIB/UTC
-│   │   ├── google_client.py     # Google Sheets v4 & Drive v3 client
-│   │   ├── media_staging.py     # Konversi PNG->JPEG & GitHub cdn-temp stager
-│   │   └── meta_client.py       # Meta Graph API client + backoff + polling
-│   ├── ig_autopost.py           # Pipeline auto-publisher + FB cross-post + --dry-run
-│   ├── ig_analytics.py          # Penarik Insights IG/FB & evaluator otomatis + --dry-run
-│   └── verify_setup.py          # Diagnostik koneksi Google, Meta, & GitHub staging
+│   │   ├── config.py               # Konfigurasi, skema tab, helper waktu WIB/UTC
+│   │   ├── google_client.py        # Google Sheets v4 & Drive v3 client
+│   │   ├── media_staging.py        # Konversi PNG->JPEG & GitHub cdn-temp stager
+│   │   ├── meta_client.py          # Meta Graph API client + backoff + polling
+│   │   └── threads_client.py       # Official Threads Graph API v1.0 client
+│   ├── ig_autopost.py              # Pipeline auto-publisher IG + FB cross-post
+│   ├── ig_analytics.py             # Penarik Insights IG/FB & evaluator otomatis
+│   ├── threads_autopost.py         # Pipeline auto-publisher Threads + self-reply
+│   ├── threads_analytics.py        # Penarik Insights Threads
+│   ├── threads_refresh_token.py    # Refresh long-lived token Threads
+│   └── verify_setup.py             # Diagnostik koneksi Google, Meta, Threads & staging
 ├── tests/
 │   ├── test_autopost.py
-│   └── test_analytics.py
+│   ├── test_analytics.py
+│   └── test_threads.py
 ├── .env.example
 ├── .gitignore
 ├── requirements.txt
@@ -69,6 +84,9 @@ Tambahkan secrets berikut di **Settings → Secrets and variables → Actions �
 - [ ] `GDRIVE_SERVICE_ACCOUNT_JSON` — Credentials JSON Service Account Google Cloud yang memiliki akses Editor ke folder Drive & Spreadsheet terkait.
 - [ ] `SPREADSHEET_ID` — ID Google Spreadsheet kontrol antrean & analytics.
 - [ ] `FB_PAGE_ID` *(opsional)* — ID Facebook Page tujuan cross-post (jika kosong, otomatis memilih Page dari `/me/accounts`).
+- [ ] `THREADS_USER_ID` — ID akun Official Threads API.
+- [ ] `THREADS_ACCESS_TOKEN` — Long-lived token Threads dengan scope `threads_basic`, `threads_content_publish`, `threads_manage_replies`, `threads_manage_insights`.
+- [ ] `GH_SECRETS_TOKEN` *(opsional)* — Fine-grained PAT dengan izin *Secrets: Read and write* jika ingin `threads_refresh_token.yml` meng-update secret `THREADS_ACCESS_TOKEN` otomatis tiap bulan.
 
 ### Variable Opsional Workflow (`Settings → Secrets and variables → Actions → Variables`)
 - `ENABLE_FB_CROSSPOST` — `true` (default) atau `false` untuk mematikan cross-post Facebook sementara.

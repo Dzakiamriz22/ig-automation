@@ -17,7 +17,13 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseDownload
 
-from scripts.common.config import QUEUE_FB_HEADERS, QUEUE_FULL_HEADERS, QUEUE_TAB
+from scripts.common.config import (
+    QUEUE_FB_HEADERS,
+    QUEUE_FULL_HEADERS,
+    QUEUE_TAB,
+    THREADS_QUEUE_HEADERS,
+    THREADS_QUEUE_TAB,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +95,31 @@ class QueueItem:
     def file_list(self) -> list[str]:
         """Return individual filenames split by comma, ignoring blanks."""
         return [item.strip() for item in self.files.split(",") if item.strip()]
+
+
+@dataclass
+class ThreadsQueueItem:
+    """Represents a single row in the `threads_marjin_queue` Google Sheet tab."""
+
+    row_number: int
+    post_id: str
+    episode_ref: str
+    media_type: str
+    drive_file_ids: str
+    text: str
+    topic_tag: str
+    self_reply_text: str
+    publish_at: str
+    status: str
+    threads_post_id: str
+    threads_reply_id: str
+    published_at: str
+    error_log: str
+
+    @property
+    def file_id_list(self) -> list[str]:
+        """Return Google Drive file IDs split by comma, ignoring blanks."""
+        return [fid.strip() for fid in self.drive_file_ids.split(",") if fid.strip()]
 
 
 class GoogleWorkspaceClient:
@@ -437,6 +468,95 @@ class GoogleWorkspaceClient:
             if digits:
                 existing_index[key_val] = int(digits)
         return "inserted"
+
+    def read_threads_queue(self) -> list[ThreadsQueueItem]:
+        """Read all non-empty rows from `threads_marjin_queue!A2:M`."""
+        resp = (
+            self.sheets.spreadsheets()
+            .values()
+            .get(
+                spreadsheetId=self.spreadsheet_id,
+                range=f"'{THREADS_QUEUE_TAB}'!A2:M",
+                valueRenderOption="UNFORMATTED_VALUE",
+            )
+            .execute()
+        )
+        rows = resp.get("values", [])
+        items: list[ThreadsQueueItem] = []
+        expected_len = len(THREADS_QUEUE_HEADERS)
+
+        for idx, raw_row in enumerate(rows, start=2):
+            padded = [str(cell).strip() if cell is not None else "" for cell in raw_row]
+            if len(padded) < expected_len:
+                padded.extend([""] * (expected_len - len(padded)))
+            if not any(padded):
+                continue
+            items.append(
+                ThreadsQueueItem(
+                    row_number=idx,
+                    post_id=padded[0],
+                    episode_ref=padded[1],
+                    media_type=padded[2].upper(),
+                    drive_file_ids=padded[3],
+                    text=padded[4],
+                    topic_tag=padded[5],
+                    self_reply_text=padded[6],
+                    publish_at=padded[7],
+                    status=padded[8].upper(),
+                    threads_post_id=padded[9],
+                    threads_reply_id=padded[10],
+                    published_at=padded[11],
+                    error_log=padded[12],
+                )
+            )
+        return items
+
+    def update_threads_queue_row(
+        self,
+        row_number: int,
+        *,
+        status: str,
+        threads_post_id: str,
+        threads_reply_id: str,
+        published_at: str,
+        error_log: str,
+    ) -> None:
+        """Update columns I:M (`status` through `error_log`) for a Threads queue row."""
+        truncated_error = (error_log or "")[:2000]
+        target_range = f"'{THREADS_QUEUE_TAB}'!I{row_number}:M{row_number}"
+        (
+            self.sheets.spreadsheets()
+            .values()
+            .update(
+                spreadsheetId=self.spreadsheet_id,
+                range=target_range,
+                valueInputOption="RAW",
+                body={
+                    "values": [
+                        [
+                            status,
+                            str(threads_post_id or ""),
+                            str(threads_reply_id or ""),
+                            str(published_at or ""),
+                            truncated_error,
+                        ]
+                    ]
+                },
+            )
+            .execute()
+        )
+
+    def get_drive_file_metadata(self, file_id: str) -> dict[str, Any]:
+        """Fetch Drive file metadata by file ID."""
+        return (
+            self.drive.files()
+            .get(
+                fileId=file_id.strip(),
+                fields="id,name,mimeType,size",
+                supportsAllDrives=True,
+            )
+            .execute()
+        )
 
     def get_drive_folder_metadata(self, folder_id: str) -> dict[str, Any]:
         """Verify access to a Google Drive folder and return its metadata."""

@@ -14,6 +14,8 @@ from dotenv import load_dotenv
 DEFAULT_SPREADSHEET_ID = ""
 DEFAULT_META_API_VERSION = "v22.0"
 DEFAULT_CDN_BRANCH = "cdn-temp"
+DEFAULT_THREADS_API_BASE = "https://graph.threads.net/v1.0"
+DEFAULT_THREADS_REFRESH_URL = "https://graph.threads.net/refresh_access_token"
 
 MEDIA_TYPE_DEFAULT_FOLDER: dict[str, str] = {
     "CAROUSEL": os.getenv("GDRIVE_CAROUSEL_FOLDER_ID", "").strip(),
@@ -24,12 +26,15 @@ MEDIA_TYPE_DEFAULT_FOLDER: dict[str, str] = {
 
 FEED_MEDIA_TYPES: frozenset[str] = frozenset({"CAROUSEL", "REELS", "IMAGE"})
 VALID_MEDIA_TYPES: frozenset[str] = frozenset({"CAROUSEL", "REELS", "IMAGE", "STORY"})
+THREADS_VALID_MEDIA_TYPES: frozenset[str] = frozenset({"TEXT", "IMAGE", "CAROUSEL"})
 
 QUEUE_TAB = "ig_marjin_queue"
 ANALYTICS_TAB = "ig_marjin_analytics"
 ACCOUNT_DAILY_TAB = "ig_account_daily"
 FB_ANALYTICS_TAB = "fb_marjin_analytics"
 WEEKLY_SUMMARY_TAB = "weekly_insights_summary"
+THREADS_QUEUE_TAB = "threads_marjin_queue"
+THREADS_ANALYTICS_TAB = "threads_marjin_analytics"
 CONFIG_TAB = "Config"
 BACKLOG_TAB = "Book_Research_Backlog"
 
@@ -116,6 +121,39 @@ WEEKLY_SUMMARY_HEADERS: list[str] = [
     "top_performer_count",
     "fb_total_reach",
     "ai_recommendation",
+    "last_synced_at",
+]
+
+THREADS_QUEUE_HEADERS: list[str] = [
+    "post_id",
+    "episode_ref",
+    "media_type",
+    "drive_file_ids",
+    "text",
+    "topic_tag",
+    "self_reply_text",
+    "publish_at",
+    "status",
+    "threads_post_id",
+    "threads_reply_id",
+    "published_at",
+    "error_log",
+]
+
+THREADS_ANALYTICS_HEADERS: list[str] = [
+    "threads_post_id",
+    "post_id",
+    "episode_ref",
+    "media_type",
+    "topic_tag",
+    "published_at",
+    "permalink",
+    "views",
+    "likes",
+    "replies",
+    "reposts",
+    "quotes",
+    "engagement_rate_pct",
     "last_synced_at",
 ]
 
@@ -211,12 +249,17 @@ class Settings:
     fb_page_id: str = ""
     enable_fb_crosspost: bool = True
     fb_crosspost_stories: bool = True
+    threads_user_id: str = ""
+    threads_access_token: str = ""
+    threads_api_base: str = DEFAULT_THREADS_API_BASE
+    gh_secrets_token: str = ""
 
 
 def load_settings(
     require_meta: bool = True,
     require_google: bool = True,
     require_staging: bool = False,
+    require_threads: bool = False,
 ) -> Settings:
     """Load and validate environment settings from .env and process env."""
     repo_root = Path(__file__).resolve().parents[2]
@@ -244,6 +287,13 @@ def load_settings(
     fb_page_id = os.getenv("FB_PAGE_ID", "").strip()
     enable_fb_crosspost = _parse_bool_env("ENABLE_FB_CROSSPOST", default=True)
     fb_crosspost_stories = _parse_bool_env("FB_CROSSPOST_STORIES", default=True)
+    threads_user_id = os.getenv("THREADS_USER_ID", "").strip()
+    threads_access_token = os.getenv("THREADS_ACCESS_TOKEN", "").strip()
+    threads_api_base = (
+        os.getenv("THREADS_API_BASE", DEFAULT_THREADS_API_BASE).strip().rstrip("/")
+        or DEFAULT_THREADS_API_BASE
+    )
+    gh_secrets_token = os.getenv("GH_SECRETS_TOKEN", "").strip()
 
     missing: list[str] = []
     if require_meta:
@@ -251,6 +301,11 @@ def load_settings(
             missing.append("IG_USER_ID")
         if not meta_access_token:
             missing.append("META_ACCESS_TOKEN")
+    if require_threads:
+        if not threads_user_id:
+            missing.append("THREADS_USER_ID")
+        if not threads_access_token:
+            missing.append("THREADS_ACCESS_TOKEN")
     if require_google:
         if not gdrive_sa:
             missing.append("GDRIVE_SERVICE_ACCOUNT_JSON")
@@ -279,4 +334,8 @@ def load_settings(
         fb_page_id=fb_page_id,
         enable_fb_crosspost=enable_fb_crosspost,
         fb_crosspost_stories=fb_crosspost_stories,
+        threads_user_id=threads_user_id,
+        threads_access_token=threads_access_token,
+        threads_api_base=threads_api_base,
+        gh_secrets_token=gh_secrets_token,
     )

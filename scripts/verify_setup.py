@@ -22,6 +22,8 @@ from scripts.common.config import (
     QUEUE_HEADERS,
     QUEUE_TAB,
     REQUIRED_META_PERMISSIONS,
+    THREADS_ANALYTICS_TAB,
+    THREADS_QUEUE_TAB,
     WEEKLY_SUMMARY_TAB,
     load_settings,
     now_utc,
@@ -30,6 +32,7 @@ from scripts.common.config import (
 from scripts.common.google_client import GoogleWorkspaceClient
 from scripts.common.media_staging import GitHubCdnStager
 from scripts.common.meta_client import MetaAPIError, MetaGraphClient
+from scripts.common.threads_client import ThreadsGraphClient
 from scripts.ig_autopost import FacebookPagePublisher
 
 
@@ -90,6 +93,8 @@ def run_verification() -> int:
                 ACCOUNT_DAILY_TAB,
                 FB_ANALYTICS_TAB,
                 WEEKLY_SUMMARY_TAB,
+                THREADS_QUEUE_TAB,
+                THREADS_ANALYTICS_TAB,
             ):
                 if auto_tab in tabs:
                     _report("PASS", f"Tab '{auto_tab}'", "Already exists")
@@ -97,7 +102,7 @@ def run_verification() -> int:
                     _report(
                         "WARN",
                         f"Tab '{auto_tab}'",
-                        "Not created yet (ig_analytics.py creates it automatically)",
+                        "Not created yet (created automatically on live run)",
                     )
 
             headers = google_client.read_queue_headers()
@@ -287,6 +292,30 @@ def run_verification() -> int:
             "WARN",
             "GitHub CDN Staging Repo",
             "GITHUB_TOKEN / GITHUB_REPOSITORY not set (required when publishing live).",
+        )
+
+    # 4. Official Threads API verification (optional until configured)
+    if settings.threads_user_id and settings.threads_access_token:
+        try:
+            threads_client = ThreadsGraphClient(
+                threads_user_id=settings.threads_user_id,
+                access_token=settings.threads_access_token,
+                api_base=settings.threads_api_base,
+            )
+            profile = threads_client.get_profile()
+            _report(
+                "PASS",
+                "Threads Account",
+                f"@{profile.get('username')} (id={profile.get('id')})",
+            )
+        except Exception as exc:
+            _report("FAIL", "Threads Account", str(exc))
+            failures += 1
+    else:
+        _report(
+            "WARN",
+            "Threads Account",
+            "THREADS_USER_ID / THREADS_ACCESS_TOKEN not set (optional until Threads is enabled).",
         )
 
     print("-" * 80)
