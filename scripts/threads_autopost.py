@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import random
 import re
 import sys
 import tempfile
@@ -36,6 +37,9 @@ from scripts.common.threads_client import ThreadsGraphClient
 logger = logging.getLogger("threads_autopost")
 
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+DEFAULT_MAX_POSTS_PER_RUN = 1
+PRE_PUBLISH_JITTER_RANGE = (10, 45)
+SELF_REPLY_JITTER_RANGE = (45, 110)
 
 
 def _sanitize_segment(value: str) -> str:
@@ -198,11 +202,17 @@ def _build_dry_run_preview(
         preview["parent_container"] = parent
 
     if item.self_reply_text.strip():
-        preview["self_reply_after_30s"] = {
+        preview["self_reply_after_jitter_45_110s"] = {
             "media_type": "TEXT",
             "text": item.self_reply_text,
             "reply_to_id": "<threads_post_id>",
         }
+
+    preview["anti_anomaly"] = {
+        "max_posts_per_run": DEFAULT_MAX_POSTS_PER_RUN,
+        "pre_publish_jitter_sec": f"{PRE_PUBLISH_JITTER_RANGE[0]}-{PRE_PUBLISH_JITTER_RANGE[1]}",
+        "self_reply_jitter_sec": f"{SELF_REPLY_JITTER_RANGE[0]}-{SELF_REPLY_JITTER_RANGE[1]}",
+    }
 
     return preview
 
@@ -277,6 +287,7 @@ class ThreadsRunSummary:
     total_rows: int = 0
     eligible_rows: int = 0
     published: int = 0
+    deferred_due_rows: int = 0
     replies_published: int = 0
     reply_errors: int = 0
     dry_run_validated: int = 0
@@ -288,7 +299,10 @@ def run_threads_autopost(
     *,
     dry_run: bool = False,
     ignore_schedule: bool = False,
-    reply_delay_seconds: float = 30.0,
+    max_posts_per_run: int = DEFAULT_MAX_POSTS_PER_RUN,
+    pre_publish_jitter_range: tuple[int, int] = PRE_PUBLISH_JITTER_RANGE,
+    reply_jitter_range: tuple[int, int] = SELF_REPLY_JITTER_RANGE,
+    reply_delay_seconds: float | None = None,
     orphan_max_age_hours: float = 2.0,
     google_client: GoogleWorkspaceClient | None = None,
     threads_client: ThreadsGraphClient | None = None,
@@ -376,6 +390,7 @@ def run_threads_autopost(
         )
 
     run_id = uuid.uuid4().hex[:8]
+    live_attempts = 0
 
     for item, scheduled_dt in sorted_items:
         if item.status != "READY":
@@ -398,6 +413,19 @@ def run_threads_autopost(
             continue
 
         summary.eligible_rows += 1
+        if not dry_run and max_posts_per_run > 0 and live_attempts >= max_posts_per_run:
+            summary.deferred_due_rows += 1
+            logger.info(
+                "Deferring Threads row %d (%s) to next run (max_posts_per_run=%d reached).",
+                item.row_number,
+                item.post_id,
+                max_posts_per_run,
+            )
+            continue
+
+        if not dry_run:
+            live_attempts += 1
+
         logger.info(
             "Processing Threads row %d | post_id=%s | type=%s | scheduled=%s | dry_run=%s",
             item.row_number,
@@ -429,6 +457,16 @@ def run_threads_autopost(
                     continue
 
                 assert threads_client is not None
+                low_pre, high_pre = pre_publish_jitter_range
+                if high_pre > 0 and low_pre >= 0 and high_pre >= low_pre:
+                    pre_delay = random.randint(low_pre, high_pre)
+                    logger.info(
+                        "Applying human-like pre-publish jitter of %ds before publishing %s...",
+                        pre_delay,
+                        item.post_id,
+                    )
+                    time.sleep(pre_delay)
+
                 threads_post_id = _publish_threads_main(
                     item=item,
                     prepared_images=prepared_images,
@@ -454,15 +492,24 @@ def run_threads_autopost(
                 )
                 summary.published += 1
 
-                # Auto Self-Reply (Thread Depth)
+                # Auto Self-Reply (Thread Depth) with human-like jitter (45-110s)
                 if item.self_reply_text.strip():
-                    if reply_delay_seconds > 0:
+                    if reply_delay_seconds is not None:
+                        reply_delay: float = reply_delay_seconds
+                    else:
+                        low_rep, high_rep = reply_jitter_range
+                        reply_delay = (
+                            float(random.randint(low_rep, high_rep))
+                            if (high_rep > 0 and low_rep >= 0 and high_rep >= low_rep)
+                            else 0.0
+                        )
+                    if reply_delay > 0:
                         logger.info(
-                            "Waiting %.0fs before publishing auto self-reply for %s...",
-                            reply_delay_seconds,
+                            "Waiting %.0fs (human-like jitter) before publishing auto self-reply for %s...",
+                            reply_delay,
                             item.post_id,
                         )
-                        time.sleep(reply_delay_seconds)
+                        time.sleep(reply_delay)
                     try:
                         reply_creation_id = threads_client.create_text_container(
                             item.self_reply_text,
@@ -543,11 +590,12 @@ def run_threads_autopost(
                         )
 
     logger.info(
-        "Threads autopost finished | total=%d eligible=%d published=%d "
+        "Threads autopost finished | total=%d eligible=%d published=%d deferred=%d "
         "replies=%d reply_errors=%d dry_run_ok=%d errors=%d orphans_cleaned=%d",
         summary.total_rows,
         summary.eligible_rows,
         summary.published,
+        summary.deferred_due_rows,
         summary.replies_published,
         summary.reply_errors,
         summary.dry_run_validated,
@@ -560,7 +608,7 @@ def run_threads_autopost(
 def build_arg_parser() -> argparse.ArgumentParser:
     """Create CLI argument parser."""
     parser = argparse.ArgumentParser(
-        description="Official Threads API auto-publisher with auto self-reply."
+        description="Official Threads API auto-publisher with anti-anomaly jitter & self-reply."
     )
     parser.add_argument(
         "--dry-run",
@@ -573,10 +621,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Validate future READY items too (only permitted together with --dry-run).",
     )
     parser.add_argument(
-        "--reply-delay-seconds",
-        type=float,
-        default=30.0,
-        help="Seconds to wait after main post before posting auto self-reply (default: 30).",
+        "--max-posts-per-run",
+        type=int,
+        default=DEFAULT_MAX_POSTS_PER_RUN,
+        help="Maximum live Threads posts to publish per run (default: 1).",
+    )
+    parser.add_argument(
+        "--no-jitter",
+        action="store_true",
+        help="Disable pre-publish (10-45s) and self-reply (45-110s) random jitter.",
     )
     parser.add_argument(
         "--orphan-max-age-hours",
@@ -603,7 +656,9 @@ def main(argv: list[str] | None = None) -> int:
         summary = run_threads_autopost(
             dry_run=args.dry_run,
             ignore_schedule=args.ignore_schedule,
-            reply_delay_seconds=args.reply_delay_seconds,
+            max_posts_per_run=args.max_posts_per_run,
+            pre_publish_jitter_range=(0, 0) if args.no_jitter else PRE_PUBLISH_JITTER_RANGE,
+            reply_jitter_range=(0, 0) if args.no_jitter else SELF_REPLY_JITTER_RANGE,
             orphan_max_age_hours=args.orphan_max_age_hours,
         )
     except Exception as exc:

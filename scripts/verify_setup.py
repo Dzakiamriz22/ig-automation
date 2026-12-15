@@ -16,6 +16,7 @@ from scripts.common.config import (
     ANALYTICS_TAB,
     BACKLOG_TAB,
     CONFIG_TAB,
+    CROSS_PLATFORM_TAB,
     FB_ANALYTICS_TAB,
     FB_REQUIRED_PERMISSION,
     QUEUE_FULL_HEADERS,
@@ -95,6 +96,7 @@ def run_verification() -> int:
                 WEEKLY_SUMMARY_TAB,
                 THREADS_QUEUE_TAB,
                 THREADS_ANALYTICS_TAB,
+                CROSS_PLATFORM_TAB,
             ):
                 if auto_tab in tabs:
                     _report("PASS", f"Tab '{auto_tab}'", "Already exists")

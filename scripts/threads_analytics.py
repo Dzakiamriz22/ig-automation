@@ -24,6 +24,7 @@ from scripts.common.config import (
     parse_iso_datetime,
     setup_logging,
 )
+from scripts.common.cross_platform import sync_cross_platform_summary
 from scripts.common.google_client import GoogleWorkspaceClient, ThreadsQueueItem
 from scripts.common.threads_client import THREADS_INSIGHTS_METRICS, ThreadsGraphClient
 from scripts.ig_analytics import _to_number, merge_metric_value
@@ -78,6 +79,7 @@ class ThreadsAnalyticsSummary:
 
     posts_synced: int = 0
     outside_window_skipped: int = 0
+    cross_platform_rows_synced: int = 0
     errors: int = 0
 
 
@@ -118,6 +120,7 @@ def run_threads_analytics(
     synced_at_str = format_wib_iso(now.astimezone(WIB))
 
     existing_tabs = set(google_client.get_spreadsheet_metadata().get("tabs", []))
+    existing_tabs_before_run = set(existing_tabs)
     analytics_existed = THREADS_ANALYTICS_TAB in existing_tabs
 
     if not dry_run:
@@ -209,6 +212,7 @@ def run_threads_analytics(
                     payload,
                     row_index,
                 )
+            existing_rows[tid] = payload
             summary.posts_synced += 1
         except Exception as exc:
             summary.errors += 1
@@ -219,10 +223,23 @@ def run_threads_analytics(
                 exc,
             )
 
+    try:
+        summary.cross_platform_rows_synced = sync_cross_platform_summary(
+            google_client,
+            existing_tabs_before_run=existing_tabs_before_run,
+            synced_at_str=synced_at_str,
+            dry_run=dry_run,
+            threads_rows_override=list(existing_rows.values()),
+        )
+    except Exception as exc:
+        logger.warning("Failed building/syncing cross-platform summary: %s", exc)
+
     logger.info(
-        "Threads analytics sync complete | posts_synced=%d outside_window_skipped=%d errors=%d",
+        "Threads analytics sync complete | posts_synced=%d outside_window_skipped=%d "
+        "cross_platform_rows_synced=%d errors=%d",
         summary.posts_synced,
         summary.outside_window_skipped,
+        summary.cross_platform_rows_synced,
         summary.errors,
     )
     return summary

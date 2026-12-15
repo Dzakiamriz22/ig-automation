@@ -37,6 +37,7 @@ from scripts.common.config import (
     parse_iso_datetime,
     setup_logging,
 )
+from scripts.common.cross_platform import sync_cross_platform_summary
 from scripts.common.google_client import GoogleWorkspaceClient, QueueItem
 from scripts.common.meta_client import (
     TRANSIENT_HTTP_STATUSES,
@@ -562,6 +563,7 @@ class AnalyticsSummary:
     fb_media_synced: int = 0
     fb_errors: int = 0
     weekly_rows_synced: int = 0
+    cross_platform_rows_synced: int = 0
 
 
 def run_analytics(
@@ -613,6 +615,7 @@ def run_analytics(
 
     # 1. Ensure destination analytics tabs exist
     existing_tabs = set(google_client.get_spreadsheet_metadata().get("tabs", []))
+    existing_tabs_before_run = set(existing_tabs)
     analytics_tab_existed = ANALYTICS_TAB in existing_tabs
     account_daily_existed = ACCOUNT_DAILY_TAB in existing_tabs
     fb_tab_existed = FB_ANALYTICS_TAB in existing_tabs
@@ -1097,10 +1100,23 @@ def run_analytics(
         summary.media_errors += 1
         logger.error("Failed building/syncing weekly insights summary: %s", exc)
 
+    # 6. Cross-Platform 3-Platform Summary (`cross_platform_summary`)
+    try:
+        summary.cross_platform_rows_synced = sync_cross_platform_summary(
+            google_client,
+            existing_tabs_before_run=existing_tabs_before_run,
+            synced_at_str=synced_at_str,
+            dry_run=dry_run,
+            ig_rows_override=list(analytics_rows.values()),
+            fb_rows_override=list(fb_analytics_rows.values()),
+        )
+    except Exception as exc:
+        logger.warning("Failed building/syncing cross-platform summary: %s", exc)
+
     logger.info(
         "Analytics sync complete | media_synced=%d stories_expired_preserved=%d "
         "stories_low_views=%d outside_window_skipped=%d fb_media_synced=%d fb_errors=%d "
-        "weekly_rows_synced=%d account_snapshot=%s errors=%d",
+        "weekly_rows_synced=%d cross_platform_rows_synced=%d account_snapshot=%s errors=%d",
         summary.media_synced,
         summary.stories_expired_preserved,
         summary.stories_low_views,
@@ -1108,6 +1124,7 @@ def run_analytics(
         summary.fb_media_synced,
         summary.fb_errors,
         summary.weekly_rows_synced,
+        summary.cross_platform_rows_synced,
         summary.account_snapshot_synced,
         summary.media_errors,
     )

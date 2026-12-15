@@ -35,6 +35,7 @@ FB_ANALYTICS_TAB = "fb_marjin_analytics"
 WEEKLY_SUMMARY_TAB = "weekly_insights_summary"
 THREADS_QUEUE_TAB = "threads_marjin_queue"
 THREADS_ANALYTICS_TAB = "threads_marjin_analytics"
+CROSS_PLATFORM_TAB = "cross_platform_summary"
 CONFIG_TAB = "Config"
 BACKLOG_TAB = "Book_Research_Backlog"
 
@@ -154,6 +155,22 @@ THREADS_ANALYTICS_HEADERS: list[str] = [
     "reposts",
     "quotes",
     "engagement_rate_pct",
+    "last_synced_at",
+]
+
+CROSS_PLATFORM_HEADERS: list[str] = [
+    "summary_key",
+    "record_type",
+    "period_or_episode",
+    "platform",
+    "posts_count",
+    "total_views_or_reach",
+    "total_interactions",
+    "avg_er_pct",
+    "ig_er_pct",
+    "fb_er_pct",
+    "threads_er_pct",
+    "winning_platform_or_top_post",
     "last_synced_at",
 ]
 

@@ -12,6 +12,10 @@ from scripts.common.config import (
     FB_ANALYTICS_TAB,
     WEEKLY_SUMMARY_TAB,
 )
+from scripts.common.cross_platform import (
+    build_cross_platform_summary_rows,
+    extract_episode_ref,
+)
 from scripts.common.google_client import QueueItem
 from scripts.common.meta_client import MetaAPIError
 from scripts.ig_analytics import (
@@ -450,6 +454,114 @@ class TestAnalyticsPipeline(unittest.TestCase):
         self.assertEqual(summary.fb_media_synced, 1)
         self.assertEqual(summary.fb_errors, 1)
         self.assertGreaterEqual(summary.weekly_rows_synced, 3)
+        self.assertGreaterEqual(summary.cross_platform_rows_synced, 3)
+
+
+class TestCrossPlatformSummary(unittest.TestCase):
+    def test_extract_episode_ref_normalizes_all_formats(self) -> None:
+        self.assertEqual(extract_episode_ref("EP01_CAROUSEL"), "EP01")
+        self.assertEqual(extract_episode_ref("ep02_reels"), "EP02")
+        self.assertEqual(extract_episode_ref("EP03"), "EP03")
+        self.assertEqual(extract_episode_ref(""), "")
+
+    def test_build_cross_platform_summary_rows_aggregates_3_platforms(self) -> None:
+        ig_rows = [
+            {
+                "ig_media_id": "ig_1",
+                "episode_id": "EP01_CAROUSEL",
+                "published_at": "2026-12-12T12:00:00+07:00",
+                "reach": 500,
+                "views": 700,
+                "likes": 25,
+                "comments": 5,
+                "saved": 20,
+                "shares": 10,
+                "er_by_reach_pct": 12.0,
+            },
+            {
+                "ig_media_id": "ig_2",
+                "episode_id": "EP02_IMAGE",
+                "published_at": "2026-12-12T18:00:00+07:00",
+                "reach": 200,
+                "views": 250,
+                "likes": 8,
+                "comments": 2,
+                "saved": 0,
+                "shares": 0,
+                "er_by_reach_pct": 5.0,
+            },
+        ]
+        fb_rows = [
+            {
+                "fb_post_id": "fb_1",
+                "episode_id": "EP01_CAROUSEL",
+                "published_at": "2026-12-12T12:05:00+07:00",
+                "reach": 300,
+                "views": 350,
+                "reactions": 15,
+                "comments": 3,
+                "shares": 6,
+                "er_by_reach_pct": 8.0,
+            },
+            {
+                "fb_post_id": "fb_2",
+                "episode_id": "EP02_IMAGE",
+                "published_at": "2026-12-12T18:05:00+07:00",
+                "reach": 100,
+                "views": 120,
+                "reactions": 4,
+                "comments": 1,
+                "shares": 0,
+                "er_by_reach_pct": 5.0,
+            },
+        ]
+        threads_rows = [
+            {
+                "threads_post_id": "th_1",
+                "post_id": "TH_EP01_01",
+                "episode_ref": "EP01",
+                "published_at": "2026-12-12T19:00:00+07:00",
+                "views": 400,
+                "likes": 40,
+                "replies": 10,
+                "reposts": 6,
+                "quotes": 4,
+                "engagement_rate_pct": 15.0,
+            }
+        ]
+
+        rows = build_cross_platform_summary_rows(
+            ig_rows, fb_rows, threads_rows, "2026-12-15T00:00:00+07:00"
+        )
+        by_key = {r["summary_key"]: r for r in rows}
+
+        # Weekly per-platform summaries (2026-12-12 is 2026-W50)
+        ig_wk = by_key["WEEKLY_PLATFORM|2026-W50|IG"]
+        self.assertEqual(ig_wk["posts_count"], 2)
+        self.assertEqual(ig_wk["total_views_or_reach"], 700.0)
+        self.assertEqual(ig_wk["total_interactions"], 70)
+        self.assertEqual(ig_wk["avg_er_pct"], 8.5)
+        self.assertEqual(ig_wk["winning_platform_or_top_post"], "EP01_CAROUSEL")
+
+        th_wk = by_key["WEEKLY_PLATFORM|2026-W50|THREADS"]
+        self.assertEqual(th_wk["posts_count"], 1)
+        self.assertEqual(th_wk["total_views_or_reach"], 400.0)
+        self.assertEqual(th_wk["total_interactions"], 60)
+        self.assertEqual(th_wk["avg_er_pct"], 15.0)
+        self.assertEqual(th_wk["winning_platform_or_top_post"], "TH_EP01_01")
+
+        # Episode comparisons
+        ep1 = by_key["EPISODE|EP01"]
+        self.assertEqual(ep1["posts_count"], 3)
+        self.assertEqual(ep1["total_views_or_reach"], 1200.0)
+        self.assertEqual(ep1["total_interactions"], 144)
+        self.assertEqual(ep1["ig_er_pct"], 12.0)
+        self.assertEqual(ep1["fb_er_pct"], 8.0)
+        self.assertEqual(ep1["threads_er_pct"], 15.0)
+        self.assertEqual(ep1["winning_platform_or_top_post"], "THREADS")
+
+        ep2 = by_key["EPISODE|EP02"]
+        self.assertEqual(ep2["winning_platform_or_top_post"], "TIE:IG+FB")
 
 
 if __name__ == "__main__":

@@ -6,12 +6,12 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from nacl import encoding, public
 from PIL import Image
 
-from scripts.common.config import THREADS_ANALYTICS_TAB, THREADS_QUEUE_TAB
+from scripts.common.config import CROSS_PLATFORM_TAB, THREADS_ANALYTICS_TAB, THREADS_QUEUE_TAB
 from scripts.common.google_client import ThreadsQueueItem
 from scripts.common.media_staging import StagedAsset
 from scripts.common.threads_client import ThreadsAPIError, ThreadsGraphClient
@@ -176,7 +176,7 @@ class TestThreadsValidationAndClient(unittest.TestCase):
 
 
 class TestThreadsAutopostPipeline(unittest.TestCase):
-    def test_text_post_and_auto_self_reply_waits_30s(self) -> None:
+    def test_text_post_and_auto_self_reply_uses_human_like_jitter(self) -> None:
         now = datetime(2026, 12, 15, 10, 0, tzinfo=timezone.utc)
         items = [
             _make_threads_item(
@@ -193,10 +193,12 @@ class TestThreadsAutopostPipeline(unittest.TestCase):
         threads.create_text_container.side_effect = ["c_main", "c_reply"]
         threads.publish_container.side_effect = ["th_post_100", "th_reply_200"]
 
-        with patch("scripts.threads_autopost.time.sleep") as mock_sleep:
+        with (
+            patch("scripts.threads_autopost.random.randint", side_effect=[22, 73]) as mock_rand,
+            patch("scripts.threads_autopost.time.sleep") as mock_sleep,
+        ):
             summary = run_threads_autopost(
                 dry_run=False,
-                reply_delay_seconds=30.0,
                 google_client=google,
                 threads_client=threads,
                 stager=_mock_stager(),
@@ -204,9 +206,11 @@ class TestThreadsAutopostPipeline(unittest.TestCase):
             )
 
         self.assertEqual(summary.published, 1)
+        self.assertEqual(summary.deferred_due_rows, 0)
         self.assertEqual(summary.replies_published, 1)
         self.assertEqual(summary.errors, 0)
-        mock_sleep.assert_called_once_with(30.0)
+        self.assertEqual(mock_rand.call_args_list, [call(10, 45), call(45, 110)])
+        self.assertEqual(mock_sleep.call_args_list, [call(22), call(73.0)])
 
         threads.create_text_container.assert_any_call(
             "Tulis buku favoritmu di bawah!",
@@ -216,6 +220,49 @@ class TestThreadsAutopostPipeline(unittest.TestCase):
         self.assertEqual(final_update["status"], "PUBLISHED")
         self.assertEqual(final_update["threads_post_id"], "th_post_100")
         self.assertEqual(final_update["threads_reply_id"], "th_reply_200")
+
+    def test_max_one_post_per_run_publishes_oldest_and_defers_rest(self) -> None:
+        now = datetime(2026, 12, 15, 10, 0, tzinfo=timezone.utc)
+        # Intentionally unsorted in sheet: row 3 is oldest and must be published first
+        items = [
+            _make_threads_item(
+                2, "TH_02", "TEXT", "2026-12-15T14:00:00+07:00", text="Post kedua"
+            ),
+            _make_threads_item(
+                3, "TH_01", "TEXT", "2026-12-15T11:00:00+07:00", text="Post tertua"
+            ),
+            _make_threads_item(
+                4, "TH_03", "TEXT", "2026-12-15T15:00:00+07:00", text="Post ketiga"
+            ),
+        ]
+        google = _mock_google_for_threads(items)
+        threads = MagicMock()
+        threads.create_text_container.return_value = "c_oldest"
+        threads.publish_container.return_value = "th_oldest_id"
+
+        with (
+            patch("scripts.threads_autopost.random.randint", return_value=15),
+            patch("scripts.threads_autopost.time.sleep") as mock_sleep,
+        ):
+            summary = run_threads_autopost(
+                dry_run=False,
+                google_client=google,
+                threads_client=threads,
+                stager=_mock_stager(),
+                current_utc=now,
+            )
+
+        self.assertEqual(summary.eligible_rows, 3)
+        self.assertEqual(summary.published, 1)
+        self.assertEqual(summary.deferred_due_rows, 2)
+        self.assertEqual(summary.errors, 0)
+        threads.create_text_container.assert_called_once_with(
+            "Post tertua", topic_tag="BukuNonFiksi"
+        )
+        threads.publish_container.assert_called_once_with("c_oldest")
+        mock_sleep.assert_called_once_with(15)
+        google.update_threads_queue_row.assert_called_once()
+        self.assertEqual(google.update_threads_queue_row.call_args.kwargs["row_number"], 3)
 
     def test_carousel_publishes_and_cleans_staging_even_if_reply_fails(self) -> None:
         now = datetime(2026, 12, 15, 10, 0, tzinfo=timezone.utc)
@@ -286,13 +333,14 @@ class TestThreadsAutopostPipeline(unittest.TestCase):
         google.update_threads_queue_row.assert_not_called()
 
         threads.create_image_container.side_effect = ThreadsAPIError("Bad image URL", code=100)
-        live_summary = run_threads_autopost(
-            dry_run=False,
-            google_client=google,
-            threads_client=threads,
-            stager=stager,
-            current_utc=now,
-        )
+        with patch("scripts.threads_autopost.time.sleep"):
+            live_summary = run_threads_autopost(
+                dry_run=False,
+                google_client=google,
+                threads_client=threads,
+                stager=stager,
+                current_utc=now,
+            )
         self.assertEqual(live_summary.errors, 1)
         self.assertEqual(live_summary.published, 0)
         stager.cleanup_all.assert_called_once()
@@ -342,11 +390,22 @@ class TestThreadsAnalyticsAndRefresh(unittest.TestCase):
             current_utc=now,
         )
         self.assertEqual(summary.posts_synced, 1)
+        self.assertEqual(summary.cross_platform_rows_synced, 2)
         self.assertEqual(summary.errors, 0)
-        upserted = google.upsert_table_row.call_args.args[3]
+
+        by_tab: dict[str, list[dict]] = {}
+        for call_obj in google.upsert_table_row.call_args_list:
+            tab_name = call_obj.args[0]
+            by_tab.setdefault(tab_name, []).append(call_obj.args[3])
+
+        upserted = by_tab[THREADS_ANALYTICS_TAB][0]
         self.assertEqual(upserted["views"], 250)
         self.assertEqual(upserted["likes"], 10)
         self.assertEqual(upserted["engagement_rate_pct"], 7.2)
+
+        cp_rows = {r["summary_key"]: r for r in by_tab[CROSS_PLATFORM_TAB]}
+        self.assertIn("EPISODE|EP01", cp_rows)
+        self.assertEqual(cp_rows["EPISODE|EP01"]["winning_platform_or_top_post"], "THREADS")
 
     def test_refresh_token_encrypts_and_updates_secret_and_dotenv(self) -> None:
         sk = public.PrivateKey.generate()
