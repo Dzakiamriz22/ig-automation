@@ -141,7 +141,7 @@ class TestThreadsValidationAndClient(unittest.TestCase):
             r.text = str(payload)
             return r
 
-        with patch("scripts.common.threads_client.time.sleep") as mock_sleep:
+        with patch("src.infrastructure.threads.threads_client.time.sleep") as mock_sleep:
             client.session.request = MagicMock(
                 side_effect=[
                     _resp(200, {"status": "IN_PROGRESS"}),
@@ -152,7 +152,7 @@ class TestThreadsValidationAndClient(unittest.TestCase):
             mock_sleep.assert_called_once_with(5.0)
 
         # Timeout after 12 polls
-        with patch("scripts.common.threads_client.time.sleep"):
+        with patch("src.infrastructure.threads.threads_client.time.sleep"):
             client.session.request = MagicMock(return_value=_resp(200, {"status": "IN_PROGRESS"}))
             with self.assertRaises(TimeoutError):
                 client.wait_for_container("cont_2", poll_interval=5.0, max_attempts=12)

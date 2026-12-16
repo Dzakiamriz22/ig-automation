@@ -47,37 +47,58 @@ flowchart LR
 
 ---
 
-## Struktur Direktori
+## Struktur Direktori (Clean Architecture / SOLID OOP)
+
+Arsitektur dipisah ke 4 lapisan jelas di bawah `src/` (**Core**, **Domain**, **Infrastructure**, **Application**) sementara `scripts/` dipertahankan sebagai **thin CLI entrypoints** yang 100% kompatibel dengan seluruh GitHub Actions workflow dan skrip yang sudah berjalan:
 
 ```text
-ig-automation/
+meta-editorial-engine/
 ├── .github/workflows/
-│   ├── ig_autopost.yml             # IG & FB auto-publish (tiap 30 menit)
-│   ├── ig_analytics.yml            # IG & FB analytics + cross-platform summary (tiap 6 jam)
-│   ├── threads_autopost.yml        # Threads auto-publish max 1/run + jitter (tiap 30 menit)
-│   ├── threads_analytics.yml       # Threads analytics + cross-platform summary (tiap 6 jam)
-│   └── threads_refresh_token.yml   # Refresh token Threads 60-hari (bulanan)
+│   ├── ig_autopost.yml                     # IG & FB auto-publish (tiap 30 menit)
+│   ├── ig_analytics.yml                    # IG & FB analytics + cross-platform summary (tiap 6 jam)
+│   ├── threads_autopost.yml                # Threads auto-publish max 1/run + jitter (tiap 30 menit)
+│   ├── threads_analytics.yml               # Threads analytics + cross-platform summary (tiap 6 jam)
+│   └── threads_refresh_token.yml           # Refresh token Threads 60-hari (bulanan)
 ├── apps_script/
-│   ├── Code.gs                     # Backend Google Apps Script (4 time triggers + data API)
-│   └── Dashboard.html              # Monitoring Dashboard UI (KPI, Grid, Threads, Cross-Platform)
-├── scripts/
-│   ├── common/
-│   │   ├── config.py               # Env loader, skema header tab, helper waktu WIB/UTC
-│   │   ├── cross_platform.py       # Agregasi lintas 3 platform (IG + FB + Threads)
-│   │   ├── google_client.py        # Google Sheets v4 & Drive v3 client
-│   │   ├── media_staging.py        # Konversi PNG->JPEG & GitHub cdn-temp stager + orphan sweep
-│   │   ├── meta_client.py          # Meta Graph API v22.0 client + backoff + polling
-│   │   └── threads_client.py       # Official Threads Graph API v1.0 client
-│   ├── ig_autopost.py              # Auto-publisher IG + FB Page cross-post
-│   ├── ig_analytics.py             # Penarik Insights IG/FB, daily snapshot & weekly/cross summary
-│   ├── threads_autopost.py         # Auto-publisher Threads + anti-anomaly jitter + self-reply
-│   ├── threads_analytics.py        # Penarik Insights Threads + cross-platform summary
-│   ├── threads_refresh_token.py    # Refresh long-lived token Threads & update GitHub Secret
-│   └── verify_setup.py             # Diagnostik koneksi Google, Meta, Threads & staging
+│   ├── Code.gs                             # Backend Google Apps Script (4 time triggers + data API)
+│   └── Dashboard.html                      # Monitoring Dashboard UI (KPI, Grid, Threads, Cross-Platform)
+├── src/
+│   ├── core/                               # Konfigurasi, skema tab, waktu WIB/UTC, rumus metrik
+│   │   ├── settings.py                     # Settings dataclass & env/.env loader
+│   │   ├── schemas.py                      # Nama tab, header Google Sheets, daftar metrik & izin
+│   │   ├── time_utils.py                   # Timezone WIB (UTC+7), ISO-8601 parser & ISO week
+│   │   ├── logging_setup.py                # Konfigurasi logging konsisten
+│   │   └── metrics.py                      # Perhitungan Save/Share/ER%, delta follower, klasifikasi
+│   ├── domain/                             # Entities, Protocols (DIP/ISP), Exceptions & Validators
+│   │   ├── models.py                       # QueueItem, ThreadsQueueItem, StagedAsset, Summaries
+│   │   ├── protocols.py                    # Typing Protocols untuk Dependency Injection & testing
+│   │   ├── exceptions.py                   # GraphAPIError -> MetaAPIError / ThreadsAPIError
+│   │   └── validators.py                   # QueueItemValidator, ThreadsItemValidator, GridIntegrityGuard
+│   ├── infrastructure/                     # Adapter API eksternal & I/O
+│   │   ├── http/graph_http.py              # Base GraphHttpClient (1 engine retry/backoff bersama)
+│   │   ├── google/                         # credentials.py, sheets_client.py, drive_client.py, workspace.py
+│   │   ├── meta/                           # instagram_client.py, facebook_base.py, facebook_publisher.py, facebook_analytics.py
+│   │   ├── threads/threads_client.py       # Official Threads Graph API v1.0 client
+│   │   ├── media/processor.py              # Konversi PNG->RGB JPEG (quality=92) & validasi video
+│   │   └── github/                         # cdn_stager.py (cdn-temp + orphan sweep), secret_updater.py
+│   └── application/                        # Use-case orchestrator services
+│       ├── publishing/                     # ig_asset_preparer.py, ig_autopost_service.py, threads_autopost_service.py
+│       ├── analytics/                      # ig_analytics_service.py, threads_analytics_service.py, weekly_aggregator.py, cross_platform_aggregator.py
+│       ├── tokens/threads_token_service.py # Refresh token Threads + update GitHub Secret / .env
+│       └── diagnostics/setup_verifier.py   # Health check modular per subsistem
+├── scripts/                                # Thin CLI entrypoints (kompatibel 100% dengan CI/CD)
+│   ├── ig_autopost.py
+│   ├── ig_analytics.py
+│   ├── threads_autopost.py
+│   ├── threads_analytics.py
+│   ├── threads_refresh_token.py
+│   ├── verify_setup.py
+│   └── common/                             # Backward-compatible re-export shims ke `src/`
 ├── tests/
 │   ├── test_autopost.py
 │   ├── test_analytics.py
-│   └── test_threads.py
+│   ├── test_threads.py
+│   └── test_architecture_solid.py
 ├── .env.example
 ├── .gitignore
 ├── requirements.txt

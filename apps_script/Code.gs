@@ -5,7 +5,7 @@
  * Script Properties required (Project Settings -> Script Properties):
  * - GITHUB_PAT   : Fine-grained GitHub PAT with Actions (Read & Write)
  * - GITHUB_OWNER : GitHub username / organization owning the repo
- * - GITHUB_REPO  : Repository name (e.g. ig-automation)
+ * - GITHUB_REPO  : Repository name (e.g. meta-editorial-engine)
  * - GITHUB_BRANCH: Optional branch name (defaults to 'main')
  */
 
